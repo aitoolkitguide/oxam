@@ -1,0 +1,6 @@
+{
+  "name": "Oxam",
+  "description": "Oxam - Scroll Less, Live More. Minimalist screen-time and reel-blocking productivity app.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

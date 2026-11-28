@@ -18,4 +18,8 @@
     <string name="accessibility_service_description">Monitors active foreground apps during an Oxam protection session to block access to applications you chose to restrict.</string>
     <string name="device_admin_label">Oxam Strict Shield Admin</string>
     <string name="device_admin_description">Optional hardened protection that warns or blocks disabling Device Admin while an active Strict Mode session is running.</string>
+    <string name="clock_studio_title">Clock Studio</string>
+    <string name="clock_studio_subtitle">Make every second yours.</string>
+    <string name="clock_studio_save">Save as My Clock</string>
+    <string name="clock_studio_preview">Preview</string>
 </resources>

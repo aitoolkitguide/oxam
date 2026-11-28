@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.example.clock.ClockStyleId
 import com.example.model.AppProtectionStatus
 import com.example.model.ProtectedApp
 import com.example.model.ProtectionSessionRecord
@@ -28,7 +29,8 @@ data class SecureStoreSnapshot(
     val defaultFullBlockPreferred: Boolean = true,
     val sessionNotificationsEnabled: Boolean = true,
     val statusNotificationsEnabled: Boolean = true,
-    val lastBootRestoredAtMillis: Long = 0L
+    val lastBootRestoredAtMillis: Long = 0L,
+    val selectedClockId: String = ClockStyleId.DEFAULT.id
 )
 
 class OxamSecureStore(private val context: Context) {
@@ -65,7 +67,8 @@ class OxamSecureStore(private val context: Context) {
             defaultFullBlockPreferred = prefs.getBoolean(KEY_DEFAULT_FULL_BLOCK, true),
             sessionNotificationsEnabled = prefs.getBoolean(KEY_SESSION_NOTIFICATIONS, true),
             statusNotificationsEnabled = prefs.getBoolean(KEY_STATUS_NOTIFICATIONS, true),
-            lastBootRestoredAtMillis = prefs.getLong(KEY_LAST_BOOT_RESTORED, 0L)
+            lastBootRestoredAtMillis = prefs.getLong(KEY_LAST_BOOT_RESTORED, 0L),
+            selectedClockId = readSelectedClockStyle().id
         )
     }
 
@@ -119,6 +122,15 @@ class OxamSecureStore(private val context: Context) {
 
     fun markBootRestored(timestampMillis: Long = System.currentTimeMillis()) {
         prefs.edit().putLong(KEY_LAST_BOOT_RESTORED, timestampMillis).apply()
+    }
+
+    fun readSelectedClockStyle(): ClockStyleId {
+        val raw = prefs.getString(KEY_SELECTED_CLOCK_ID, null)
+        return ClockStyleId.fromId(raw)
+    }
+
+    fun saveSelectedClockStyle(style: ClockStyleId) {
+        prefs.edit().putString(KEY_SELECTED_CLOCK_ID, style.id).apply()
     }
 
     fun readProtectedApps(): List<ProtectedApp> {
@@ -352,5 +364,6 @@ class OxamSecureStore(private val context: Context) {
         private const val KEY_PROTECTION_SESSION_JSON = "protection_session_v2_json"
         private const val KEY_SESSION_HISTORY_JSON = "session_history_v2_json"
         private const val KEY_PERMISSION_RECORDS_JSON = "permission_records_json"
+        private const val KEY_SELECTED_CLOCK_ID = "selected_clock_style_id"
     }
 }

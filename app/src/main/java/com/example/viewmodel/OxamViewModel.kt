@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.clock.ClockStyleId
 import com.example.model.ActivityLoadState
 import com.example.model.AppDiscoveryState
 import com.example.model.AppProtectionStatus
@@ -88,7 +89,8 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
                 protectedApps = storedApps,
                 sessionHistory = history,
                 activityMetrics = computeActivityMetrics(history, storedApps.count { app -> app.selectedStatus }),
-                activityLoadState = ActivityLoadState.READY
+                activityLoadState = ActivityLoadState.READY,
+                selectedClockStyle = store.readSelectedClockStyle()
             )
         }
     }
@@ -275,6 +277,16 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
         }
         store.saveStrictModePreferred(enabled)
         _uiState.update { it.copy(strictModePreferred = enabled) }
+    }
+
+    fun saveSelectedClockStyle(style: ClockStyleId) {
+        store.saveSelectedClockStyle(style)
+        _uiState.update {
+            it.copy(
+                selectedClockStyle = style,
+                statusMessage = "${style.displayName} saved as your clock."
+            )
+        }
     }
 
     // Activation & stop

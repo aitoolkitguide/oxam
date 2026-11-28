@@ -1,5 +1,6 @@
 package com.example.model
 
+import com.example.clock.ClockStyleId
 import com.example.permission.PermissionSnapshot
 import com.example.permission.PermissionStatus
 import com.example.permission.PermissionId
@@ -214,7 +215,8 @@ data class OxamUiState(
     val recoveryCooldownRemainingSeconds: Long = 0L,
     val selectedRecoveryOption: RecoveryOption? = null,
     val recoveryChallengePrompt: String = "",
-    val lastRecoveryResult: RecoveryResult? = null
+    val lastRecoveryResult: RecoveryResult? = null,
+    val selectedClockStyle: ClockStyleId = ClockStyleId.DEFAULT
 ) {
     val selectedAppsCount: Int
         get() = protectedApps.count { it.selectedStatus }

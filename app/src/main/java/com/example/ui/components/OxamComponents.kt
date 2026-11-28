@@ -85,19 +85,22 @@ fun OxamOfficialLogo(
 @Composable
 fun ClayCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 26.dp,
+    cornerRadius: Dp = 28.dp,
     containerColor: Color = MavlyPureWhite,
     borderColor: Color = MavlySoftBorder,
-    elevation: Dp = 6.dp,
+    elevation: Dp = 8.dp,
+    contentPadding: Dp = 20.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val haptics = LocalHapticFeedbackManager.current
     val clickableModifier = if (onClick != null) {
-        modifier.clickable {
-            haptics?.triggerClick()
-            onClick()
-        }
+        modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .clickable {
+                haptics?.triggerClick()
+                onClick()
+            }
     } else {
         modifier
     }
@@ -110,13 +113,41 @@ fun ClayCard(
         modifier = clickableModifier,
         shape = RoundedCornerShape(cornerRadius),
         color = containerColor,
-        border = BorderStroke(1.dp, if (containerColor == MavlyPureWhite) insetHighlightBrush else Brush.linearGradient(listOf(borderColor, borderColor))),
-        shadowElevation = elevation
+        border = BorderStroke(
+            width = 1.dp,
+            brush = if (containerColor == MavlyPureWhite) {
+                insetHighlightBrush
+            } else {
+                Brush.linearGradient(listOf(borderColor, borderColor))
+            }
+        ),
+        shadowElevation = elevation,
+        tonalElevation = 0.dp
     ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            content = content
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    brush = if (containerColor == MavlyPureWhite) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MavlyPureWhite,
+                                MavlyPureWhite,
+                                MavlyGhostWhite
+                            )
+                        )
+                    } else {
+                        Brush.linearGradient(listOf(containerColor, containerColor))
+                    }
+                )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(contentPadding),
+                content = content
+            )
+        }
     }
 }
 

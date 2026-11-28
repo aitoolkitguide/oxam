@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -66,6 +67,7 @@ fun OxamMainShell(
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(OxamMainTab.HOME) }
     var showInstalledAppsPicker by rememberSaveable { mutableStateOf(false) }
+    var showClockStudio by rememberSaveable { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -78,13 +80,27 @@ fun OxamMainShell(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = showInstalledAppsPicker || selectedTab != OxamMainTab.HOME) {
-        if (showInstalledAppsPicker) {
+    BackHandler(enabled = showClockStudio || showInstalledAppsPicker || selectedTab != OxamMainTab.HOME) {
+        if (showClockStudio) {
+            showClockStudio = false
+        } else if (showInstalledAppsPicker) {
             showInstalledAppsPicker = false
             viewModel.clearDiscoverySelection()
         } else if (selectedTab != OxamMainTab.HOME) {
             selectedTab = OxamMainTab.HOME
         }
+    }
+
+    if (showClockStudio) {
+        ClockStudioScreen(
+            savedClockStyle = uiState.selectedClockStyle,
+            onSaveClock = { style ->
+                viewModel.saveSelectedClockStyle(style)
+                showClockStudio = false
+            },
+            onBack = { showClockStudio = false }
+        )
+        return
     }
 
     if (showInstalledAppsPicker) {
@@ -136,7 +152,7 @@ fun OxamMainShell(
                         viewModel = viewModel,
                         onNavigateToPermissions = onNavigateToPermissions,
                         onOpenMyApps = { selectedTab = OxamMainTab.MY_APPS },
-                        onOpenSettings = { selectedTab = OxamMainTab.SETTINGS }
+                        onOpenClockStudio = { showClockStudio = true }
                     )
                     OxamMainTab.MY_APPS -> MyAppsScreen(
                         uiState = uiState,
@@ -196,6 +212,7 @@ private fun OxamBottomNavBar(
                 Surface(
                     modifier = Modifier
                         .weight(1f)
+                        .testTag("bottom_nav_tab_${tab.name.lowercase()}")
                         .clip(RoundedCornerShape(18.dp))
                         .clickable {
                             haptics?.triggerClick()

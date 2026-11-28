@@ -12,7 +12,10 @@ import java.util.Locale
 
 data class PersistedSecurityState(
     val hasPersistedConfig: Boolean = false,
-    val isStrictLockActive: Boolean = true,
+    val isStrictLockActive: Boolean = false,
+    val isProtectionActive: Boolean = false,
+    val elapsedProtectionSeconds: Int = 0,
+    val protectionStartedAtMillis: Long = 0L,
     val focusPresetMinutes: Int = 45,
     val remainingFocusSeconds: Int = 45 * 60,
     val temporaryUnlockActive: Boolean = false,
@@ -25,7 +28,12 @@ data class PersistedSecurityState(
     val lastBootRestoredAtMillis: Long = 0L,
     val dailyLimitMinutes: Int = 60,
     val limitAlertsEnabled: Boolean = true,
-    val lastAlertDateKey: String = ""
+    val lastAlertDateKey: String = "",
+    val accessibilityTooltipDismissed: Boolean = false,
+    val lastDailySummaryDateKey: String = "",
+    val isFocusModeActive: Boolean = false,
+    val focusModeDurationMinutes: Int = 30,
+    val focusModeSecondsRemaining: Int = 0
 )
 
 fun defaultProtectedPackages(): Set<String> = setOf(
@@ -40,8 +48,8 @@ fun defaultProtectedPackages(): Set<String> = setOf(
  * Hardware-backed AES-256 encrypted persistence layer built on Jetpack Security
  * [EncryptedSharedPreferences] (`AES256_SIV` key encryption + `AES256_GCM` value encryption).
  *
- * Persists Strict Lock UTC deadlines so countdowns survive device reboots without losing
- * a single second of enforced lockdown.
+ * Persists protection toggle state, elapsed wall-clock timer, and strict-lock deadlines
+ * across app restarts and device reboots.
  */
 object OxamSecureStore {
 
@@ -50,6 +58,9 @@ object OxamSecureStore {
 
     private const val KEY_INITIALIZED = "initialized"
     private const val KEY_STRICT_LOCK_ACTIVE = "strict_lock_active"
+    private const val KEY_PROTECTION_ACTIVE = "protection_active"
+    private const val KEY_PROTECTION_ELAPSED_BASE_SECS = "protection_elapsed_base_seconds"
+    private const val KEY_PROTECTION_STARTED_AT_MS = "protection_started_at_wall_clock_ms"
     private const val KEY_FOCUS_PRESET_MINS = "focus_preset_minutes"
     private const val KEY_LOCK_END_WALL_CLOCK_MS = "lock_end_wall_clock_ms"
     private const val KEY_PAUSED_REMAINING_SECS = "paused_remaining_seconds"
@@ -65,6 +76,11 @@ object OxamSecureStore {
     private const val KEY_DAILY_LIMIT_MINUTES = "daily_limit_minutes"
     private const val KEY_LIMIT_ALERTS_ENABLED = "limit_alerts_enabled"
     private const val KEY_LAST_ALERT_DATE = "last_alert_date_key"
+    private const val KEY_A11Y_TOOLTIP_DISMISSED = "a11y_tooltip_dismissed"
+    private const val KEY_LAST_DAILY_SUMMARY_DATE = "last_daily_summary_date_key"
+    private const val KEY_FOCUS_MODE_ACTIVE = "focus_mode_active"
+    private const val KEY_FOCUS_MODE_DURATION_MINS = "focus_mode_duration_minutes"
+    private const val KEY_FOCUS_MODE_END_MS = "focus_mode_end_wall_clock_ms"
 
     @Volatile
     private var cachedPrefs: SharedPreferences? = null
@@ -87,12 +103,31 @@ object OxamSecureStore {
                     EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
                 )
             }.getOrElse {
-                // Safe fallback for Robolectric/JVM environments without hardware AndroidKeyStore
                 appCtx.getSharedPreferences(FALLBACK_PREFS_NAME, Context.MODE_PRIVATE)
             }
             cachedPrefs = prefs
             return prefs
         }
+    }
+
+    @Synchronized
+    fun saveProtectionTimerState(
+        context: Context,
+        isProtectionActive: Boolean,
+        elapsedProtectionSeconds: Int,
+        blockedPackages: Set<String>,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        val safeElapsed = elapsedProtectionSeconds.coerceAtLeast(0)
+        val startedAt = if (isProtectionActive) nowMillis else 0L
+        getPrefs(context).edit()
+            .putBoolean(KEY_INITIALIZED, true)
+            .putBoolean(KEY_PROTECTION_ACTIVE, isProtectionActive)
+            .putInt(KEY_PROTECTION_ELAPSED_BASE_SECS, safeElapsed)
+            .putLong(KEY_PROTECTION_STARTED_AT_MS, startedAt)
+            .putBoolean(KEY_STRICT_LOCK_ACTIVE, isProtectionActive)
+            .putStringSet(KEY_BLOCKED_PACKAGES, blockedPackages)
+            .apply()
     }
 
     @Synchronized
@@ -169,6 +204,52 @@ object OxamSecureStore {
     }
 
     @Synchronized
+    fun saveAccessibilityTooltipDismissed(
+        context: Context,
+        dismissed: Boolean
+    ) {
+        getPrefs(context).edit()
+            .putBoolean(KEY_INITIALIZED, true)
+            .putBoolean(KEY_A11Y_TOOLTIP_DISMISSED, dismissed)
+            .apply()
+    }
+
+    @Synchronized
+    fun markDailySummaryShownToday(
+        context: Context,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        val todayKey = formatDateKey(nowMillis)
+        getPrefs(context).edit()
+            .putBoolean(KEY_INITIALIZED, true)
+            .putString(KEY_LAST_DAILY_SUMMARY_DATE, todayKey)
+            .apply()
+        return todayKey
+    }
+
+    @Synchronized
+    fun saveFocusModeState(
+        context: Context,
+        isFocusModeActive: Boolean,
+        focusModeDurationMinutes: Int,
+        focusModeSecondsRemaining: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        val safeRemaining = focusModeSecondsRemaining.coerceAtLeast(0)
+        val endWallClockMs = if (isFocusModeActive && safeRemaining > 0) {
+            nowMillis + safeRemaining * 1000L
+        } else {
+            0L
+        }
+        getPrefs(context).edit()
+            .putBoolean(KEY_INITIALIZED, true)
+            .putBoolean(KEY_FOCUS_MODE_ACTIVE, isFocusModeActive && safeRemaining > 0)
+            .putInt(KEY_FOCUS_MODE_DURATION_MINS, focusModeDurationMinutes.coerceIn(5, 240))
+            .putLong(KEY_FOCUS_MODE_END_MS, endWallClockMs)
+            .apply()
+    }
+
+    @Synchronized
     fun incrementAntiBypassCount(context: Context): Int {
         val prefs = getPrefs(context)
         val next = prefs.getInt(KEY_ANTI_BYPASS_COUNT, 0) + 1
@@ -201,7 +282,7 @@ object OxamSecureStore {
             0
         }
 
-        val storedStrictActive = prefs.getBoolean(KEY_STRICT_LOCK_ACTIVE, true)
+        val storedStrictActive = prefs.getBoolean(KEY_STRICT_LOCK_ACTIVE, false)
         val presetMinutes = prefs.getInt(KEY_FOCUS_PRESET_MINS, 45)
         val lockEndWallClock = prefs.getLong(KEY_LOCK_END_WALL_CLOCK_MS, 0L)
         val pausedRemaining = prefs.getInt(KEY_PAUSED_REMAINING_SECS, presetMinutes * 60)
@@ -220,11 +301,21 @@ object OxamSecureStore {
                 }
             } else {
                 remainingFocusSeconds = pausedRemaining.coerceAtLeast(0)
-                effectiveStrictActive = remainingFocusSeconds > 0
+                effectiveStrictActive = true
             }
         } else {
             remainingFocusSeconds = pausedRemaining.coerceAtLeast(0)
             effectiveStrictActive = false
+        }
+
+        val protectionActive = prefs.getBoolean(KEY_PROTECTION_ACTIVE, false)
+        val protectionBaseSecs = prefs.getInt(KEY_PROTECTION_ELAPSED_BASE_SECS, 0).coerceAtLeast(0)
+        val protectionStartedAt = prefs.getLong(KEY_PROTECTION_STARTED_AT_MS, 0L)
+        val currentElapsedSecs = if (protectionActive && protectionStartedAt > 0L) {
+            val extra = ((nowMillis - protectionStartedAt) / 1000L).toInt().coerceAtLeast(0)
+            protectionBaseSecs + extra
+        } else {
+            protectionBaseSecs
         }
 
         val storedTempActive = prefs.getBoolean(KEY_TEMP_UNLOCK_ACTIVE, false)
@@ -239,13 +330,34 @@ object OxamSecureStore {
         val blockedPackages = prefs.getStringSet(KEY_BLOCKED_PACKAGES, null)?.toSet()
             ?: defaultProtectedPackages()
 
+        val storedFocusModeActive = prefs.getBoolean(KEY_FOCUS_MODE_ACTIVE, false)
+        val focusModeDurationMinutes = prefs.getInt(KEY_FOCUS_MODE_DURATION_MINS, 30).coerceIn(5, 240)
+        val focusModeEndMs = prefs.getLong(KEY_FOCUS_MODE_END_MS, 0L)
+        val focusModeSecondsRemaining = if (storedFocusModeActive && focusModeEndMs > nowMillis) {
+            ((focusModeEndMs - nowMillis) / 1000L).toInt().coerceAtLeast(1)
+        } else {
+            0
+        }
+        val effectiveFocusModeActive = storedFocusModeActive && focusModeSecondsRemaining > 0
+        if (storedFocusModeActive && !effectiveFocusModeActive) {
+            prefs.edit()
+                .putBoolean(KEY_FOCUS_MODE_ACTIVE, false)
+                .putLong(KEY_FOCUS_MODE_END_MS, 0L)
+                .apply()
+        }
+
+        val effectiveProtectionOrStrict = protectionActive || effectiveStrictActive || effectiveFocusModeActive
+
         return PersistedSecurityState(
             hasPersistedConfig = true,
-            isStrictLockActive = effectiveStrictActive,
+            isStrictLockActive = effectiveProtectionOrStrict,
+            isProtectionActive = protectionActive,
+            elapsedProtectionSeconds = currentElapsedSecs,
+            protectionStartedAtMillis = if (protectionActive) protectionStartedAt else 0L,
             focusPresetMinutes = presetMinutes,
             remainingFocusSeconds = remainingFocusSeconds,
-            temporaryUnlockActive = effectiveTempActive,
-            temporaryUnlockSecondsLeft = tempSecondsLeft,
+            temporaryUnlockActive = if (effectiveFocusModeActive) false else effectiveTempActive,
+            temporaryUnlockSecondsLeft = if (effectiveFocusModeActive) 0 else tempSecondsLeft,
             blockedPackages = blockedPackages,
             emergencyUnlocksUsedToday = unlocksUsed,
             isProActive = prefs.getBoolean(KEY_PRO_ACTIVE, false),
@@ -254,7 +366,12 @@ object OxamSecureStore {
             lastBootRestoredAtMillis = prefs.getLong(KEY_LAST_BOOT_RESTORE_MS, 0L),
             dailyLimitMinutes = prefs.getInt(KEY_DAILY_LIMIT_MINUTES, 60),
             limitAlertsEnabled = prefs.getBoolean(KEY_LIMIT_ALERTS_ENABLED, true),
-            lastAlertDateKey = prefs.getString(KEY_LAST_ALERT_DATE, "") ?: ""
+            lastAlertDateKey = prefs.getString(KEY_LAST_ALERT_DATE, "") ?: "",
+            accessibilityTooltipDismissed = prefs.getBoolean(KEY_A11Y_TOOLTIP_DISMISSED, false),
+            lastDailySummaryDateKey = prefs.getString(KEY_LAST_DAILY_SUMMARY_DATE, "") ?: "",
+            isFocusModeActive = effectiveFocusModeActive,
+            focusModeDurationMinutes = focusModeDurationMinutes,
+            focusModeSecondsRemaining = focusModeSecondsRemaining
         )
     }
 
@@ -271,10 +388,12 @@ object OxamSecureStore {
         val snapshot = readSnapshot(context, nowMillis)
         if (snapshot.hasPersistedConfig) {
             OxamShieldRepository.updateConfig(
-                isStrictLockActive = snapshot.isStrictLockActive,
+                isStrictLockActive = snapshot.isStrictLockActive || snapshot.isProtectionActive,
                 temporaryUnlockActive = snapshot.temporaryUnlockActive,
                 remainingFocusSeconds = snapshot.remainingFocusSeconds,
-                blockedPackages = snapshot.blockedPackages
+                blockedPackages = snapshot.blockedPackages,
+                isFocusModeActive = snapshot.isFocusModeActive,
+                focusModeSecondsRemaining = snapshot.focusModeSecondsRemaining
             )
             OxamShieldRepository.syncRestoredSecurityMetrics(
                 antiBypassCount = snapshot.antiBypassInterceptCount,

@@ -2,27 +2,22 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Oxam Design System Tokens (Opal / Nothing OS Minimalist Dark)
-val OxamObsidian = Color(0xFF0A0A0A)
-val OxamSurfaceSubtle = Color(0xFF141414)
-val OxamCharcoal = Color(0xFF1E1E1E)
-val OxamCharcoalElevated = Color(0xFF262629)
-val OxamHairline = Color(0xFF2C2C30)
+// Exact Mavly Brand Color Palette (Do Not Alter Hex Values)
+val MavlyGhostWhite = Color(0xFFF9FAFB)   // Primary background
+val MavlyPureWhite = Color(0xFFFFFFFF)    // Main cards & surfaces
+val MavlyDeepSlate = Color(0xFF0F172A)    // Primary text
+val MavlyCoolGray = Color(0xFF4B5563)     // Secondary text
+val MavlySoftBorder = Color(0xFFE5E7EB)   // Structural soft border
+val MavlyPianoBlack = Color(0xFF000000)   // Deep high-contrast neutral ink
+val MavlySignatureRed = Color(0xFFFF2D00) // Primary CTA & Protection ON accent
 
-val OxamEmerald = Color(0xFF00E676)
-val OxamEmeraldDim = Color(0xFF0E291C)
-val OxamOnEmerald = Color(0xFF04140B)
+// Soft surface tints derived strictly from Mavly palette via alpha
+val MavlySignatureRedTint = Color(0x14FF2D00)   // 8% Signature Red
+val MavlySignatureRedBorder = Color(0x38FF2D00) // 22% Signature Red
+val MavlySlateTint = Color(0x0D0F172A)          // 5% Deep Slate
 
-val OxamCrimson = Color(0xFFFF3B30)
-val OxamCrimsonDim = Color(0xFF2C1211)
-val OxamOnCrimson = Color(0xFFFFFFFF)
-
-val OxamWhite = Color(0xFFFFFFFF)
-val OxamMutedGrey = Color(0xFFA1A1AA)
-val OxamSubtleGrey = Color(0xFF6B6B73)
-
-// Target App Brand Accents
+// Target App Brand Accents (used strictly for small app indicator badges)
 val BrandInstagram = Color(0xFFE1306C)
-val BrandYouTube = Color(0xFFFF0033)
-val BrandSnapchat = Color(0xFFFFFC00)
-val BrandTikTok = Color(0xFF00F2EA)
+val BrandYouTube = Color(0xFFFF2D00)
+val BrandSnapchat = Color(0xFFD97706)
+val BrandTikTok = Color(0xFF000000)

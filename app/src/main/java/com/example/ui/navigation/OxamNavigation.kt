@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
@@ -14,23 +15,17 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import com.example.ui.screens.AnalyticsScreen
+import com.example.ui.haptics.LocalHapticFeedbackManager
+import com.example.ui.haptics.rememberHapticFeedbackManager
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.LoginScreen
-import com.example.ui.screens.OnboardingScreen
-import com.example.ui.screens.PaywallScreen
 import com.example.ui.screens.PermissionsScreen
-import com.example.ui.screens.SettingsProfileScreen
 import com.example.viewmodel.OxamViewModel
 
 object OxamRoutes {
-    const val ONBOARDING = "onboarding"
-    const val PERMISSIONS = "permissions"
     const val LOGIN = "login"
-    const val DASHBOARD = "dashboard"
-    const val ANALYTICS = "analytics"
-    const val PAYWALL = "paywall"
-    const val SETTINGS = "settings"
+    const val PERMISSIONS = "permissions"
+    const val MAIN_TIMER = "main_timer"
 }
 
 @Composable
@@ -42,171 +37,107 @@ fun OxamNavHost(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val hapticManager = rememberHapticFeedbackManager()
 
     LaunchedEffect(Unit) {
-        viewModel.hydrateFromSecureStore(context)
+        viewModel.initializeSession(context)
     }
 
-    LaunchedEffect(returnToDashboardSignal) {
-        if (returnToDashboardSignal > 0) {
-            navController.navigate(OxamRoutes.DASHBOARD) {
-                popUpTo(0) { inclusive = true }
+    LaunchedEffect(returnToDashboardSignal, openEmergencySignal) {
+        if ((returnToDashboardSignal > 0 || openEmergencySignal > 0) &&
+            uiState.requiredPermissionsGranted
+        ) {
+            navController.navigate(OxamRoutes.MAIN_TIMER) {
+                popUpTo(OxamRoutes.LOGIN) { inclusive = false }
             }
         }
     }
 
-    LaunchedEffect(openEmergencySignal) {
-        if (openEmergencySignal > 0) {
-            navController.navigate(OxamRoutes.DASHBOARD) {
-                popUpTo(0) { inclusive = true }
-            }
-            val showCooling = viewModel.onEmergencyUnlockClicked()
-            if (!showCooling) {
-                navController.navigate(OxamRoutes.PAYWALL)
-            }
-        }
-    }
-
-    NavHost(
-        navController = navController,
-        startDestination = OxamRoutes.ONBOARDING,
-        enterTransition = {
-            slideIntoContainer(
-                towards = AnimatedContentTransitionScope.SlideDirection.Start,
-                animationSpec = tween(260)
-            ) + fadeIn(animationSpec = tween(220))
-        },
-        exitTransition = {
-            slideOutOfContainer(
-                towards = AnimatedContentTransitionScope.SlideDirection.Start,
-                animationSpec = tween(260)
-            ) + fadeOut(animationSpec = tween(180))
-        },
-        popEnterTransition = {
-            slideIntoContainer(
-                towards = AnimatedContentTransitionScope.SlideDirection.End,
-                animationSpec = tween(260)
-            ) + fadeIn(animationSpec = tween(220))
-        },
-        popExitTransition = {
-            slideOutOfContainer(
-                towards = AnimatedContentTransitionScope.SlideDirection.End,
-                animationSpec = tween(260)
-            ) + fadeOut(animationSpec = tween(180))
-        }
-    ) {
-        composable(OxamRoutes.ONBOARDING) {
-            OnboardingScreen(
-                onGetStarted = {
-                    navController.navigate(OxamRoutes.PERMISSIONS)
-                }
-            )
-        }
-
-        composable(OxamRoutes.PERMISSIONS) {
-            PermissionsScreen(
-                uiState = uiState,
-                onRefreshPermissions = { viewModel.refreshSystemPermissions(context) },
-                onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings(context) },
-                onOpenUsageAccessSettings = { viewModel.openUsageAccessSettings(context) },
-                buildDeviceAdminIntent = { viewModel.buildDeviceAdminIntent(context) },
-                onContinueToLogin = {
-                    navController.navigate(OxamRoutes.LOGIN)
-                },
-                onBack = { navController.popBackStack() }
-            )
-        }
-
-        composable(OxamRoutes.LOGIN) {
-            LoginScreen(
-                onGoogleSignIn = {
-                    viewModel.loginWithGoogle()
-                    navController.navigate(OxamRoutes.DASHBOARD) {
-                        popUpTo(OxamRoutes.ONBOARDING) { inclusive = true }
-                    }
-                },
-                onPhoneOtpSignIn = { phone ->
-                    viewModel.loginWithPhoneOtp(phone)
-                    navController.navigate(OxamRoutes.DASHBOARD) {
-                        popUpTo(OxamRoutes.ONBOARDING) { inclusive = true }
-                    }
-                }
-            )
-        }
-
-        composable(OxamRoutes.DASHBOARD) {
-            HomeDashboardScreen(
-                uiState = uiState,
-                onRefreshPermissions = { viewModel.refreshSystemPermissions(context) },
-                onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings(context) },
-                onToggleAppBlock = viewModel::toggleAppBlock,
-                onToggleStrictLock = viewModel::setStrictLockActive,
-                onSelectFocusPreset = viewModel::selectFocusPreset,
-                onSelectDailyLimit = { mins -> viewModel.setDailyLimitMinutes(context, mins) },
-                onEmergencyUnlockClick = {
-                    val showCooling = viewModel.onEmergencyUnlockClicked()
-                    if (!showCooling) {
-                        navController.navigate(OxamRoutes.PAYWALL)
-                    }
-                },
-                onConfirmEmergencyUnlock = viewModel::confirmEmergencyUnlock,
-                onDismissEmergencySheet = viewModel::dismissEmergencySheet,
-                onRelockImmediately = viewModel::relockImmediately,
-                onOpenAnalytics = { navController.navigate(OxamRoutes.ANALYTICS) },
-                onOpenPaywall = { navController.navigate(OxamRoutes.PAYWALL) },
-                onOpenSettings = { navController.navigate(OxamRoutes.SETTINGS) }
-            )
-        }
-
-        composable(OxamRoutes.ANALYTICS) {
-            AnalyticsScreen(
-                uiState = uiState,
-                onSelectRange = viewModel::selectAnalyticsRange,
-                onBack = { navController.popBackStack() }
-            )
-        }
-
-        composable(
-            route = OxamRoutes.PAYWALL,
+    CompositionLocalProvider(LocalHapticFeedbackManager provides hapticManager) {
+        NavHost(
+            navController = navController,
+            startDestination = OxamRoutes.LOGIN,
             enterTransition = {
                 slideIntoContainer(
-                    towards = AnimatedContentTransitionScope.SlideDirection.Up,
-                    animationSpec = tween(280)
-                ) + fadeIn(animationSpec = tween(220))
+                    towards = AnimatedContentTransitionScope.SlideDirection.Start,
+                    animationSpec = tween(240)
+                ) + fadeIn(animationSpec = tween(200))
+            },
+            exitTransition = {
+                slideOutOfContainer(
+                    towards = AnimatedContentTransitionScope.SlideDirection.Start,
+                    animationSpec = tween(240)
+                ) + fadeOut(animationSpec = tween(160))
+            },
+            popEnterTransition = {
+                slideIntoContainer(
+                    towards = AnimatedContentTransitionScope.SlideDirection.End,
+                    animationSpec = tween(240)
+                ) + fadeIn(animationSpec = tween(200))
             },
             popExitTransition = {
                 slideOutOfContainer(
-                    towards = AnimatedContentTransitionScope.SlideDirection.Down,
-                    animationSpec = tween(260)
-                ) + fadeOut(animationSpec = tween(180))
+                    towards = AnimatedContentTransitionScope.SlideDirection.End,
+                    animationSpec = tween(240)
+                ) + fadeOut(animationSpec = tween(160))
             }
         ) {
-            PaywallScreen(
-                uiState = uiState,
-                onSelectPlan = viewModel::selectSubscriptionPlan,
-                onPurchaseSuccess = viewModel::activateProSubscription,
-                onClose = { navController.popBackStack() }
-            )
-        }
-
-        composable(OxamRoutes.SETTINGS) {
-            SettingsProfileScreen(
-                uiState = uiState,
-                onRefreshPermissions = { viewModel.refreshSystemPermissions(context) },
-                onOpenBatteryOptimizationSettings = { viewModel.openBatteryOptimizationSettings(context) },
-                onSelectDailyLimit = { mins -> viewModel.setDailyLimitMinutes(context, mins) },
-                onToggleLimitAlerts = { enabled -> viewModel.setLimitAlertsEnabled(context, enabled) },
-                onTriggerMindfulAlert = { viewModel.triggerMindfulLimitNotification(context) },
-                onOpenPaywall = { navController.navigate(OxamRoutes.PAYWALL) },
-                onReviewPermissions = { navController.navigate(OxamRoutes.PERMISSIONS) },
-                onLogout = {
-                    viewModel.logout()
-                    navController.navigate(OxamRoutes.LOGIN) {
-                        popUpTo(0) { inclusive = true }
+            // Screen 1: Google Authentication (UI-Only Placeholder, ready for Supabase Auth)
+            composable(OxamRoutes.LOGIN) {
+                LoginScreen(
+                    isLoading = uiState.isAuthLoading,
+                    noticeMessage = uiState.authNoticeMessage,
+                    onGoogleSignInClick = { viewModel.onGoogleSignInClicked() },
+                    onDismissNotice = { viewModel.dismissAuthNotice() },
+                    onContinueToPermissions = {
+                        navController.navigate(OxamRoutes.PERMISSIONS)
                     }
-                },
-                onBack = { navController.popBackStack() }
-            )
+                )
+            }
+
+            // Screen 2: Permissions Setup (Accessibility, Usage Access, Device Admin, Battery)
+            composable(OxamRoutes.PERMISSIONS) {
+                PermissionsScreen(
+                    uiState = uiState,
+                    onRefreshPermissions = { viewModel.refreshSystemPermissions(context) },
+                    onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings(context) },
+                    onOpenUsageAccessSettings = { viewModel.openUsageAccessSettings(context) },
+                    onOpenBatteryOptimizationSettings = { viewModel.openBatteryOptimizationSettings(context) },
+                    buildDeviceAdminIntent = { viewModel.buildDeviceAdminIntent(context) },
+                    onAllRequiredPermissionsVerified = {
+                        navController.navigate(OxamRoutes.MAIN_TIMER) {
+                            popUpTo(OxamRoutes.PERMISSIONS) { inclusive = true }
+                        }
+                    }
+                )
+            }
+
+            // Screen 3: Main Timer Screen with ON/OFF Protection Control
+            composable(OxamRoutes.MAIN_TIMER) {
+                HomeDashboardScreen(
+                    uiState = uiState,
+                    onRefreshPermissions = { viewModel.refreshSystemPermissions(context) },
+                    onToggleProtection = { viewModel.toggleProtection(context) },
+                    onResetTimer = { viewModel.resetProtectionTimer(context) },
+                    onToggleAppBlock = viewModel::toggleAppBlock,
+                    onOpenPermissionsSetup = {
+                        navController.navigate(OxamRoutes.PERMISSIONS) {
+                            popUpTo(OxamRoutes.MAIN_TIMER) { inclusive = true }
+                        }
+                    },
+                    onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings(context) },
+                    onOpenUsageAccessSettings = { viewModel.openUsageAccessSettings(context) },
+                    onOpenBatteryOptimizationSettings = { viewModel.openBatteryOptimizationSettings(context) },
+                    buildDeviceAdminIntent = { viewModel.buildDeviceAdminIntent(context) },
+                    onSignOut = {
+                        viewModel.signOut(context) {
+                            navController.navigate(OxamRoutes.LOGIN) {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        }
+                    }
+                )
+            }
         }
     }
 }

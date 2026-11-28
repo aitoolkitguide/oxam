@@ -9,6 +9,8 @@ data class ShieldEngineConfig(
     val isStrictLockActive: Boolean = true,
     val temporaryUnlockActive: Boolean = false,
     val remainingFocusSeconds: Int = 45 * 60,
+    val isFocusModeActive: Boolean = false,
+    val focusModeSecondsRemaining: Int = 0,
     val blockedPackages: Set<String> = setOf(
         PACKAGE_INSTAGRAM,
         PACKAGE_YOUTUBE,
@@ -57,12 +59,16 @@ object OxamShieldRepository {
         isStrictLockActive: Boolean,
         temporaryUnlockActive: Boolean,
         remainingFocusSeconds: Int,
-        blockedPackages: Set<String>
+        blockedPackages: Set<String>,
+        isFocusModeActive: Boolean = false,
+        focusModeSecondsRemaining: Int = 0
     ) {
         _config.value = ShieldEngineConfig(
             isStrictLockActive = isStrictLockActive,
             temporaryUnlockActive = temporaryUnlockActive,
             remainingFocusSeconds = remainingFocusSeconds,
+            isFocusModeActive = isFocusModeActive,
+            focusModeSecondsRemaining = focusModeSecondsRemaining,
             blockedPackages = blockedPackages
         )
     }

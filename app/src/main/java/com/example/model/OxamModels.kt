@@ -58,7 +58,25 @@ data class DailyAnalyticsPoint(
     val effectivenessPercent: Int
 )
 
+data class DailySummaryReport(
+    val totalMinutesSaved: Int,
+    val formattedHoursSaved: String,
+    val totalReelsBlocked: Int,
+    val totalUsageMinutes: Int,
+    val dailyLimitMinutes: Int,
+    val topProtectedAppName: String,
+    val topProtectedAppMinutesSaved: Int,
+    val usageDataSourceLabel: String,
+    val plainTextReport: String
+)
+
+fun isEveningSummaryWindow(hourOfDay: Int): Boolean = hourOfDay in 18..23
+
 data class OxamUiState(
+    val isAuthChecking: Boolean = false,
+    val isAuthLoading: Boolean = false,
+    val authNoticeMessage: String? = null,
+    val isAuthenticated: Boolean = false,
     val accessibilityGranted: Boolean = false,
     val usageAccessGranted: Boolean = false,
     val deviceAdminActive: Boolean = false,
@@ -68,11 +86,10 @@ data class OxamUiState(
     val antiBypassInterceptCount: Int = 0,
     val lastBootRestoredAtMillis: Long = 0L,
     val lastBlockedBanner: String? = null,
-    val isAuthenticated: Boolean = false,
-    val userName: String = "Alex Rivera",
-    val userEmail: String = "alex.rivera@gmail.com",
-    val authProvider: String = "Google",
-    val isStrictLockActive: Boolean = true,
+    val isProtectionActive: Boolean = false,
+    val elapsedProtectionSeconds: Int = 0,
+    val protectionFeedbackMessage: String? = null,
+    val isStrictLockActive: Boolean = false,
     val focusPresetMinutes: Int = 45,
     val remainingFocusSeconds: Int = 45 * 60,
     val apps: List<BlockedApp> = defaultBlockedApps(),
@@ -88,8 +105,18 @@ data class OxamUiState(
     val limitAlertsEnabled: Boolean = true,
     val baselineTodayUsageMinutes: Int = 49,
     val lastAlertFeedback: String? = null,
-    val analyticsRange: AnalyticsRange = AnalyticsRange.WEEK_7D
+    val analyticsRange: AnalyticsRange = AnalyticsRange.WEEK_7D,
+    val accessibilityTooltipStep: Int = 0,
+    val accessibilityTooltipDismissed: Boolean = false,
+    val showDailySummaryModal: Boolean = false,
+    val dailySummaryAlreadyShownToday: Boolean = false,
+    val isFocusModeActive: Boolean = false,
+    val focusModeDurationMinutes: Int = 30,
+    val focusModeSecondsRemaining: Int = 0
 ) {
+    val requiredPermissionsGranted: Boolean
+        get() = accessibilityGranted && usageAccessGranted
+
     val unlocksRemaining: Int
         get() = (dailyUnlockQuota - emergencyUnlocksUsedToday).coerceAtLeast(0)
 
@@ -133,6 +160,79 @@ data class OxamUiState(
             todayBlocked = totalReelsBlockedToday,
             unlocksUsedToday = emergencyUnlocksUsedToday
         )
+
+    val shouldShowAccessibilityTooltip: Boolean
+        get() = !accessibilityGranted && !accessibilityTooltipDismissed
+
+    val dailySummaryReport: DailySummaryReport
+        get() = buildDailySummaryReport(this)
+
+    val isOverrideLocked: Boolean
+        get() = isFocusModeActive && focusModeSecondsRemaining > 0
+
+    val focusModeProgressFraction: Float
+        get() {
+            val totalSeconds = (focusModeDurationMinutes * 60).coerceAtLeast(1)
+            return if (!isOverrideLocked) {
+                0f
+            } else {
+                ((totalSeconds - focusModeSecondsRemaining).toFloat() / totalSeconds.toFloat()).coerceIn(0f, 1f)
+            }
+        }
+}
+
+fun buildDailySummaryReport(state: OxamUiState): DailySummaryReport {
+    val totalSaved = state.totalMinutesSavedToday
+    val hours = totalSaved / 60
+    val mins = totalSaved % 60
+    val formattedHours = if (hours > 0) {
+        "${hours}h %02dm".format(mins)
+    } else {
+        "${mins}m"
+    }
+    val topApp = state.apps.maxByOrNull { it.minutesSavedToday }
+    val topAppName = topApp?.name ?: "Instagram"
+    val topAppSaved = topApp?.minutesSavedToday ?: 0
+    val usesRealUsage = state.usageAccessGranted && state.realLiveUsageMinutes > 0
+    val sourceLabel = if (usesRealUsage) {
+        "Verified via Android UsageStats"
+    } else {
+        "Usage Baseline + Live Shield Blocks"
+    }
+    val remainingBudget = state.remainingDailyGoalMinutes
+    val appLines = state.apps.joinToString("\n") { app ->
+        val usageText = if (usesRealUsage && app.liveUsageMinutes > 0) {
+            "${app.liveUsageMinutes}m used"
+        } else {
+            "${app.blockedCountToday} reels blocked"
+        }
+        "• ${app.name}: +${app.minutesSavedToday}m saved ($usageText)"
+    }
+
+    val reportText = buildString {
+        appendLine("OXAM EVENING FOCUS REPORT")
+        appendLine("────────────────────────────")
+        appendLine("Total Time Reclaimed : $formattedHours ($totalSaved mins)")
+        appendLine("Short Videos Blocked : ${state.totalReelsBlockedToday} feeds interrupted")
+        appendLine("Screen Time vs Limit : ${state.effectiveTodayUsageMinutes}m / ${state.dailyLimitMinutes}m (${remainingBudget}m left)")
+        appendLine("Top Protected App    : $topAppName (+${topAppSaved}m saved)")
+        appendLine("Telemetry Source     : $sourceLabel")
+        appendLine()
+        appendLine("App Breakdown:")
+        append(appLines)
+    }
+
+    return DailySummaryReport(
+        totalMinutesSaved = totalSaved,
+        formattedHoursSaved = formattedHours,
+        totalReelsBlocked = state.totalReelsBlockedToday,
+        totalUsageMinutes = state.effectiveTodayUsageMinutes,
+        dailyLimitMinutes = state.dailyLimitMinutes,
+        topProtectedAppName = topAppName,
+        topProtectedAppMinutesSaved = topAppSaved,
+        usageDataSourceLabel = sourceLabel,
+        plainTextReport = reportText
+    )
 }
 
 fun buildAnalyticsSeries(
@@ -185,9 +285,9 @@ fun defaultBlockedApps(): List<BlockedApp> = listOf(
         id = "instagram",
         name = "Instagram",
         packageNames = setOf(ShieldEngineConfig.PACKAGE_INSTAGRAM),
-        blockedTargetLabel = "Blocks Reels & Explore Video",
-        blockedCountToday = 11,
-        minutesSavedToday = 54,
+        blockedTargetLabel = "Reels & Explore Video",
+        blockedCountToday = 0,
+        minutesSavedToday = 0,
         isBlocked = true,
         kind = AppKind.INSTAGRAM
     ),
@@ -195,9 +295,9 @@ fun defaultBlockedApps(): List<BlockedApp> = listOf(
         id = "youtube",
         name = "YouTube",
         packageNames = setOf(ShieldEngineConfig.PACKAGE_YOUTUBE),
-        blockedTargetLabel = "Blocks Shorts Tab & Shelf",
-        blockedCountToday = 6,
-        minutesSavedToday = 34,
+        blockedTargetLabel = "Shorts Tab & Player",
+        blockedCountToday = 0,
+        minutesSavedToday = 0,
         isBlocked = true,
         kind = AppKind.YOUTUBE
     ),
@@ -208,9 +308,9 @@ fun defaultBlockedApps(): List<BlockedApp> = listOf(
             ShieldEngineConfig.PACKAGE_TIKTOK,
             ShieldEngineConfig.PACKAGE_TIKTOK_ALT
         ),
-        blockedTargetLabel = "Blocks For You & Short Feed",
-        blockedCountToday = 4,
-        minutesSavedToday = 26,
+        blockedTargetLabel = "For You & Short Feed",
+        blockedCountToday = 0,
+        minutesSavedToday = 0,
         isBlocked = true,
         kind = AppKind.TIKTOK
     ),
@@ -218,9 +318,9 @@ fun defaultBlockedApps(): List<BlockedApp> = listOf(
         id = "snapchat",
         name = "Snapchat",
         packageNames = setOf(ShieldEngineConfig.PACKAGE_SNAPCHAT),
-        blockedTargetLabel = "Blocks Spotlight Feed",
-        blockedCountToday = 2,
-        minutesSavedToday = 14,
+        blockedTargetLabel = "Spotlight Feed",
+        blockedCountToday = 0,
+        minutesSavedToday = 0,
         isBlocked = true,
         kind = AppKind.SNAPCHAT
     )

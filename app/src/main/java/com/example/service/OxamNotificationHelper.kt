@@ -80,7 +80,7 @@ object OxamNotificationHelper {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.oxam_logo_mark)
+            .setSmallIcon(R.drawable.ic_stat_oxam)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

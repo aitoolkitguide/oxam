@@ -21,7 +21,8 @@ class OxamDeviceAdminReceiver : DeviceAdminReceiver() {
         OxamDevicePolicyHelper.syncUninstallPolicy(
             context = context,
             blockUninstall = OxamShieldRepository.config.value.let {
-                it.isStrictLockActive && !it.temporaryUnlockActive
+                (it.isFocusModeActive && it.focusModeSecondsRemaining > 0) ||
+                    (it.isStrictLockActive && !it.temporaryUnlockActive)
             }
         )
     }
@@ -29,12 +30,21 @@ class OxamDeviceAdminReceiver : DeviceAdminReceiver() {
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
         val persisted = OxamSecureStore.restoreIntoRepository(context)
         val activeConfig = OxamShieldRepository.config.value
-        val strictLockRunning = (persisted.hasPersistedConfig && persisted.isStrictLockActive && !persisted.temporaryUnlockActive) ||
+        val focusModeRunning = (persisted.hasPersistedConfig && persisted.isFocusModeActive && persisted.focusModeSecondsRemaining > 0) ||
+            (activeConfig.isFocusModeActive && activeConfig.focusModeSecondsRemaining > 0)
+        val strictLockRunning = focusModeRunning ||
+            (persisted.hasPersistedConfig && persisted.isStrictLockActive && !persisted.temporaryUnlockActive) ||
             (activeConfig.isStrictLockActive && !activeConfig.temporaryUnlockActive)
 
         if (strictLockRunning) {
             OxamSecureStore.incrementAntiBypassCount(context)
-            OxamShieldRepository.recordAntiBypassIntercept("Blocked Device Admin removal during Strict Lock")
+            OxamShieldRepository.recordAntiBypassIntercept(
+                if (focusModeRunning) {
+                    "Blocked Device Admin removal during Focus Mode"
+                } else {
+                    "Blocked Device Admin removal during Strict Lock"
+                }
+            )
 
             val blockIntent = Intent(context, StrictLockBlockActivity::class.java).apply {
                 addFlags(
@@ -42,9 +52,14 @@ class OxamDeviceAdminReceiver : DeviceAdminReceiver() {
                         Intent.FLAG_ACTIVITY_CLEAR_TOP or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP
                 )
+                putExtra(StrictLockBlockActivity.EXTRA_FOCUS_MODE_LOCKED, focusModeRunning)
                 putExtra(
                     StrictLockBlockActivity.EXTRA_REASON,
-                    "Device Administrator cannot be disabled while Strict Lock is active."
+                    if (focusModeRunning) {
+                        "Device Administrator cannot be disabled while Focus Mode timer is running."
+                    } else {
+                        "Device Administrator cannot be disabled while Strict Lock is active."
+                    }
                 )
             }
             runCatching { context.startActivity(blockIntent) }

@@ -1,8 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,327 +18,212 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.components.ClayButton
+import com.example.ui.components.ClayCard
+import com.example.ui.components.GoogleGIcon
 import com.example.ui.components.OxamLogoBadge
 import com.example.ui.components.OxamScreenFrame
 import com.example.ui.components.OxamStatusPill
-import com.example.ui.components.OxamSurfaceCard
-import kotlinx.coroutines.delay
+import com.example.ui.haptics.LocalHapticFeedbackManager
+import com.example.ui.theme.MavlyCoolGray
+import com.example.ui.theme.MavlyDeepSlate
+import com.example.ui.theme.MavlyGhostWhite
+import com.example.ui.theme.MavlyPureWhite
+import com.example.ui.theme.MavlySignatureRed
+import com.example.ui.theme.MavlySoftBorder
 
 @Composable
 fun LoginScreen(
-    onGoogleSignIn: () -> Unit,
-    onPhoneOtpSignIn: (String) -> Unit
+    isLoading: Boolean = false,
+    noticeMessage: String? = null,
+    errorMessage: String? = null,
+    onGoogleSignInClick: () -> Unit,
+    onDismissNotice: () -> Unit = {},
+    onDismissError: () -> Unit = {},
+    onContinueToPermissions: () -> Unit = {}
 ) {
-    var showPhoneOtpCard by remember { mutableStateOf(false) }
-    var phoneInput by remember { mutableStateOf("+91 98765 43210") }
-    var otpSent by remember { mutableStateOf(false) }
-    var otpInput by remember { mutableStateOf("4829") }
-    var isAuthenticating by remember { mutableStateOf(false) }
-    var pendingMethod by remember { mutableStateOf<String?>(null) }
+    val haptics = LocalHapticFeedbackManager.current
+    val effectiveMessage = noticeMessage ?: errorMessage
 
-    LaunchedEffect(isAuthenticating, pendingMethod) {
-        if (isAuthenticating && pendingMethod != null) {
-            delay(550L)
-            when (pendingMethod) {
-                "google" -> onGoogleSignIn()
-                "otp" -> onPhoneOtpSignIn(phoneInput)
-            }
-            isAuthenticating = false
-            pendingMethod = null
-        }
-    }
-
-    OxamScreenFrame(glowColor = MaterialTheme.colorScheme.primary) {
+    OxamScreenFrame {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Centered Brand Intro & Auth Card
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                OxamLogoBadge(size = 88.dp)
+
+                Spacer(modifier = Modifier.height(18.dp))
+
                 OxamStatusPill(
-                    label = "STEP 02/02",
-                    accentColor = MaterialTheme.colorScheme.primary,
-                    showDot = false
+                    label = "OXAM",
+                    accentColor = MavlySignatureRed,
+                    showDot = true
                 )
+
+                Spacer(modifier = Modifier.height(24.dp))
+
                 Text(
-                    text = "ENCRYPTED SESSION",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = stringResource(id = R.string.auth_headline),
+                    style = MaterialTheme.typography.displayMedium,
+                    color = MavlyDeepSlate,
+                    textAlign = TextAlign.Center
                 )
-            }
 
-            Spacer(modifier = Modifier.height(44.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-            OxamLogoBadge(
-                size = 76.dp,
-                tint = MaterialTheme.colorScheme.onBackground
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            Text(
-                text = "Enter Control Center",
-                style = MaterialTheme.typography.displayMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(
-                text = "Sign in to sync your block rules, focus streaks, and Pro access.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-
-            Spacer(modifier = Modifier.height(36.dp))
-
-            // Primary Google Auth Mockup
-            Button(
-                onClick = {
-                    if (!isAuthenticating) {
-                        pendingMethod = "google"
-                        isAuthenticating = true
-                    }
-                },
-                enabled = !isAuthenticating,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .testTag("google_login_button"),
-                shape = RoundedCornerShape(18.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.onBackground,
-                    contentColor = MaterialTheme.colorScheme.background
+                Text(
+                    text = stringResource(id = R.string.auth_subtitle),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MavlyCoolGray,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 8.dp)
                 )
-            ) {
-                if (isAuthenticating && pendingMethod == "google") {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.5.dp,
-                        color = MaterialTheme.colorScheme.background
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = "Connecting Google...",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                } else {
-                    Box(
+
+                Spacer(modifier = Modifier.height(36.dp))
+
+                ClayCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 30.dp
+                ) {
+                    Column(
                         modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.background),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Text(
-                            text = "G",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = stringResource(id = R.string.btn_continue_google),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                HorizontalDivider(
-                    modifier = Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.outline
-                )
-                Text(
-                    text = "  OR  ",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                HorizontalDivider(
-                    modifier = Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.outline
-                )
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            OutlinedButton(
-                onClick = { showPhoneOtpCard = !showPhoneOtpCard },
-                enabled = !isAuthenticating,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(58.dp)
-                    .testTag("phone_otp_button"),
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (showPhoneOtpCard) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.outline
-                    }
-                ),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onBackground
-                )
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PhoneAndroid,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = stringResource(id = R.string.btn_phone_otp),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            AnimatedVisibility(visible = showPhoneOtpCard) {
-                Column {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    OxamSurfaceCard(
-                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        // Official Google Sign-In button with premium Claymorphism styling
+                        ClayButton(
+                            onClick = {
+                                haptics.triggerClick()
+                                onGoogleSignInClick()
+                            },
+                            loading = isLoading,
+                            enabled = !isLoading,
+                            isPrimary = true,
+                            cornerRadius = 24.dp,
+                            minHeight = 60.dp,
+                            modifier = Modifier.testTag("google_login_button")
                         ) {
-                            Text(
-                                text = "INSTANT OTP VERIFICATION",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-
-                            OutlinedTextField(
-                                value = phoneInput,
-                                onValueChange = { phoneInput = it },
-                                label = { Text("Mobile Number") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("otp_phone_input"),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                                    focusedTextColor = MaterialTheme.colorScheme.onBackground,
-                                    unfocusedTextColor = MaterialTheme.colorScheme.onBackground
+                            if (isLoading) {
+                                Text(
+                                    text = "Connecting Google...",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MavlyPureWhite,
+                                    fontWeight = FontWeight.Bold
                                 )
-                            )
-
-                            if (otpSent) {
-                                OutlinedTextField(
-                                    value = otpInput,
-                                    onValueChange = { if (it.length <= 6) otpInput = it },
-                                    label = { Text("4-Digit OTP Code") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            } else {
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("otp_code_input"),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                                        focusedTextColor = MaterialTheme.colorScheme.onBackground,
-                                        unfocusedTextColor = MaterialTheme.colorScheme.onBackground
-                                    )
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(MavlyPureWhite)
+                                        .border(1.dp, MavlySoftBorder, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    GoogleGIcon(size = 18.dp)
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(
+                                    text = stringResource(id = R.string.btn_continue_google),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MavlyPureWhite,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
+                        }
 
-                            Button(
-                                onClick = {
-                                    if (!otpSent) {
-                                        otpSent = true
-                                    } else {
-                                        pendingMethod = "otp"
-                                        isAuthenticating = true
-                                    }
-                                },
-                                enabled = !isAuthenticating,
+                        // Secondary action to explore Screen 2 (Permissions) & Screen 3 (Main Timer)
+                        // without pretending that login succeeded
+                        ClayButton(
+                            onClick = {
+                                haptics.triggerClick()
+                                onContinueToPermissions()
+                            },
+                            isPrimary = false,
+                            cornerRadius = 24.dp,
+                            minHeight = 54.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("continue_to_permissions_button")
+                        ) {
+                            Text(
+                                text = stringResource(id = R.string.btn_continue_to_permissions),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MavlyDeepSlate,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        // Clearly temporary notice banner when Google button is clicked
+                        AnimatedVisibility(visible = !effectiveMessage.isNullOrBlank()) {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("otp_submit_button"),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                )
+                                    .clip(MaterialTheme.shapes.medium)
+                                    .background(MavlyGhostWhite)
+                                    .border(1.dp, MavlySoftBorder, MaterialTheme.shapes.medium)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("auth_notice_banner")
+                                    .testTag("auth_error_banner"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                if (isAuthenticating && pendingMethod == "otp") {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = null,
+                                    tint = MavlySignatureRed,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = effectiveMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MavlyDeepSlate,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        onDismissNotice()
+                                        onDismissError()
+                                    },
+                                    modifier = Modifier
+                                        .testTag("dismiss_auth_notice_button")
+                                        .testTag("dismiss_auth_error_button")
+                                ) {
                                     Text(
-                                        text = if (!otpSent) "Send Mock OTP" else "Verify & Enter Oxam",
-                                        style = MaterialTheme.typography.labelLarge,
+                                        text = "OK",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MavlySignatureRed,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -348,13 +233,14 @@ fun LoginScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(32.dp))
-
             Text(
-                text = "By continuing, you agree to Oxam's distraction-free focus pledge.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
+                text = stringResource(id = R.string.auth_privacy_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MavlyCoolGray,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .testTag("auth_privacy_statement")
             )
         }
     }

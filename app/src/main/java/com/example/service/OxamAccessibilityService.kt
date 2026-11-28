@@ -43,9 +43,16 @@ class OxamAccessibilityService : AccessibilityService() {
         if (pkg == packageName) return
 
         val config = OxamShieldRepository.config.value
-        val rootNode = rootInActiveWindow ?: event.source ?: return
+        val isFocusEnforced = config.isFocusModeActive && config.focusModeSecondsRemaining > 0
+        val isStrictEnforced = isFocusEnforced || (config.isStrictLockActive && !config.temporaryUnlockActive)
 
-        val isStrictEnforced = config.isStrictLockActive && !config.temporaryUnlockActive
+        // 0. Focus Mode Full-App Lockout (all blocked apps are strictly inaccessible until timer completes)
+        if (shouldBlockEntireAppInFocusMode(config, pkg)) {
+            triggerFocusModeAppBlock(pkg)
+            return
+        }
+
+        val rootNode = rootInActiveWindow ?: event.source ?: return
 
         // 1. Notification Shade & Quick Settings Tamper Interception (com.android.systemui)
         if (isStrictEnforced && pkg == SYSTEM_UI_PACKAGE) {
@@ -58,7 +65,14 @@ class OxamAccessibilityService : AccessibilityService() {
         // 2. Settings, Device Admin Deactivation & Uninstall Anti-Bypass Guard
         if (isStrictEnforced && pkg in SETTINGS_AND_INSTALLER_PACKAGES) {
             if (detectBypassAttempt(rootNode, pkg)) {
-                triggerAntiBypassIntercept("Blocked Settings / Device Admin tamper during Strict Lock")
+                triggerAntiBypassIntercept(
+                    reason = if (isFocusEnforced) {
+                        "Settings, Force Stop, and Uninstall screens are strictly locked during Focus Mode."
+                    } else {
+                        "Blocked Settings / Device Admin tamper during Strict Lock"
+                    },
+                    focusModeLocked = isFocusEnforced
+                )
                 return
             }
         }
@@ -120,7 +134,43 @@ class OxamAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun triggerAntiBypassIntercept(reason: String) {
+    internal fun shouldBlockEntireAppInFocusMode(
+        config: ShieldEngineConfig,
+        pkg: String
+    ): Boolean {
+        return config.isFocusModeActive &&
+            config.focusModeSecondsRemaining > 0 &&
+            pkg in config.blockedPackages
+    }
+
+    private fun triggerFocusModeAppBlock(pkg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastBlockTimestamp < BLOCK_DEBOUNCE_MS) return
+        lastBlockTimestamp = now
+
+        val appLabel = pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+        OxamShieldRepository.recordReelBlocked(pkg, "Focus Mode Locked ($appLabel)")
+        performGlobalAction(GLOBAL_ACTION_HOME)
+
+        val blockIntent = Intent(this, StrictLockBlockActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+            putExtra(StrictLockBlockActivity.EXTRA_FOCUS_MODE_LOCKED, true)
+            putExtra(
+                StrictLockBlockActivity.EXTRA_REASON,
+                "$appLabel is strictly locked while Focus Mode is active. No overrides are permitted until the timer finishes."
+            )
+        }
+        runCatching { startActivity(blockIntent) }
+    }
+
+    private fun triggerAntiBypassIntercept(
+        reason: String,
+        focusModeLocked: Boolean = false
+    ) {
         val now = System.currentTimeMillis()
         if (now - lastAntiBypassTimestamp < ANTIBYPASS_DEBOUNCE_MS) return
         lastAntiBypassTimestamp = now
@@ -136,6 +186,7 @@ class OxamAccessibilityService : AccessibilityService() {
                     Intent.FLAG_ACTIVITY_SINGLE_TOP
             )
             putExtra(StrictLockBlockActivity.EXTRA_REASON, reason)
+            putExtra(StrictLockBlockActivity.EXTRA_FOCUS_MODE_LOCKED, focusModeLocked)
         }
         runCatching { startActivity(blockIntent) }
     }

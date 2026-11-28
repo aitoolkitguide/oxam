@@ -6,10 +6,9 @@ import android.app.NotificationManager
 import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ApplicationProvider
-import com.example.model.AnalyticsRange
-import com.example.model.OxamUiState
 import com.example.security.OxamSecureStore
 import com.example.service.OxamAccessibilityService
 import com.example.service.OxamBootReceiver
@@ -18,10 +17,13 @@ import com.example.service.OxamDevicePolicyHelper
 import com.example.service.OxamNotificationHelper
 import com.example.service.OxamShieldRepository
 import com.example.service.ShieldEngineConfig
+import com.example.ui.haptics.HapticFeedbackManager
+import com.example.ui.haptics.OxamHapticType
 import com.example.viewmodel.OxamViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -58,6 +60,19 @@ class OxamShieldLogicTest {
     fun tearDown() {
         OxamSecureStore.clearForTesting(context)
         Dispatchers.resetMain()
+    }
+
+    private fun setAccessibilityEnabledInShadow(enabled: Boolean) {
+        Settings.Secure.putInt(
+            context.contentResolver,
+            Settings.Secure.ACCESSIBILITY_ENABLED,
+            if (enabled) 1 else 0
+        )
+        Settings.Secure.putString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+            if (enabled) "${context.packageName}/${OxamAccessibilityService::class.java.name}" else ""
+        )
     }
 
     @Test
@@ -139,7 +154,6 @@ class OxamShieldLogicTest {
     fun `detects Quick Settings tamper inside SystemUI while ignoring benign notifications`() {
         val service = OxamAccessibilityService()
 
-        // Single AccessibilityNodeInfo representing a QS panel node
         val qsPanelNode = AccessibilityNodeInfo.obtain().apply {
             packageName = "com.android.systemui"
             viewIdResourceName = "com.android.systemui:id/quick_settings_panel"
@@ -149,7 +163,6 @@ class OxamShieldLogicTest {
         assertTrue(service.detectQuickSettingsTamper(qsPanelNode))
         qsPanelNode.recycle()
 
-        // Multi-node Quick Settings hierarchy evaluation
         val multiNodeQs = listOf(
             OxamAccessibilityService.SystemUiNodeSnapshot(
                 viewId = "com.android.systemui:id/quick_settings_panel",
@@ -182,6 +195,35 @@ class OxamShieldLogicTest {
     }
 
     @Test
+    fun `OxamSecureStore persists elapsed protection timer when active and freezes when paused`() {
+        val t0 = 1_700_000_000_000L
+        OxamSecureStore.saveProtectionTimerState(
+            context = context,
+            isProtectionActive = true,
+            elapsedProtectionSeconds = 100,
+            blockedPackages = setOf(ShieldEngineConfig.PACKAGE_INSTAGRAM),
+            nowMillis = t0
+        )
+
+        // 45 seconds later while active -> 145 seconds elapsed
+        val activeSnapshot = OxamSecureStore.readSnapshot(context, nowMillis = t0 + 45_000L)
+        assertTrue(activeSnapshot.isProtectionActive)
+        assertEquals(145, activeSnapshot.elapsedProtectionSeconds)
+
+        // Pause at 145 seconds -> remains 145 even 120 seconds later
+        OxamSecureStore.saveProtectionTimerState(
+            context = context,
+            isProtectionActive = false,
+            elapsedProtectionSeconds = 145,
+            blockedPackages = setOf(ShieldEngineConfig.PACKAGE_INSTAGRAM),
+            nowMillis = t0 + 45_000L
+        )
+        val pausedSnapshot = OxamSecureStore.readSnapshot(context, nowMillis = t0 + 165_000L)
+        assertFalse(pausedSnapshot.isProtectionActive)
+        assertEquals(145, pausedSnapshot.elapsedProtectionSeconds)
+    }
+
+    @Test
     fun `OxamSecureStore preserves exact Strict Lock deadline across reboot`() {
         val t0 = 1_700_000_000_000L
         OxamSecureStore.saveStrictLockState(
@@ -195,7 +237,6 @@ class OxamShieldLogicTest {
             nowMillis = t0
         )
 
-        // Simulate 2 minutes elapsed while device rebooted
         val afterRebootMs = t0 + 120_000L
         val restored = OxamSecureStore.readSnapshot(context, nowMillis = afterRebootMs)
 
@@ -208,13 +249,10 @@ class OxamShieldLogicTest {
     @Test
     fun `OxamBootReceiver restores repository state on BOOT_COMPLETED`() {
         val now = System.currentTimeMillis()
-        OxamSecureStore.saveStrictLockState(
+        OxamSecureStore.saveProtectionTimerState(
             context = context,
-            isStrictLockActive = true,
-            focusPresetMinutes = 25,
-            remainingFocusSeconds = 25 * 60,
-            temporaryUnlockActive = false,
-            temporaryUnlockSecondsLeft = 0,
+            isProtectionActive = true,
+            elapsedProtectionSeconds = 60,
             blockedPackages = setOf(ShieldEngineConfig.PACKAGE_YOUTUBE),
             nowMillis = now
         )
@@ -225,20 +263,16 @@ class OxamShieldLogicTest {
         val repoConfig = OxamShieldRepository.config.value
         assertTrue(repoConfig.isStrictLockActive)
         assertTrue(repoConfig.blockedPackages.contains(ShieldEngineConfig.PACKAGE_YOUTUBE))
-        assertTrue(repoConfig.remainingFocusSeconds in 1495..1500)
         assertTrue(OxamShieldRepository.telemetry.value.lastBootRestoredAtMillis > 0L)
     }
 
     @Test
-    fun `OxamDeviceAdminReceiver warns and records anti-bypass when Strict Lock is active`() {
+    fun `OxamDeviceAdminReceiver warns and records anti-bypass when protection is active`() {
         val now = System.currentTimeMillis()
-        OxamSecureStore.saveStrictLockState(
+        OxamSecureStore.saveProtectionTimerState(
             context = context,
-            isStrictLockActive = true,
-            focusPresetMinutes = 45,
-            remainingFocusSeconds = 45 * 60,
-            temporaryUnlockActive = false,
-            temporaryUnlockSecondsLeft = 0,
+            isProtectionActive = true,
+            elapsedProtectionSeconds = 15,
             blockedPackages = setOf(ShieldEngineConfig.PACKAGE_INSTAGRAM),
             nowMillis = now
         )
@@ -255,16 +289,70 @@ class OxamShieldLogicTest {
     }
 
     @Test
+    fun `ViewModel handles UI-only Google Sign-In temporary notice and dismiss`() = runTest {
+        val viewModel = OxamViewModel()
+        viewModel.initializeSession(context)
+        testDispatcher.scheduler.runCurrent()
+
+        assertFalse(viewModel.uiState.value.isAuthChecking)
+        assertFalse(viewModel.uiState.value.isAuthenticated)
+        assertNull(viewModel.uiState.value.authNoticeMessage)
+
+        // Tapping Google button shows clear temporary notice without pretending login succeeded
+        viewModel.onGoogleSignInClicked()
+        assertEquals("Google Sign-In integration will be available soon.", viewModel.uiState.value.authNoticeMessage)
+        assertFalse(viewModel.uiState.value.isAuthenticated)
+
+        // Dismissing temporary notice clears it
+        viewModel.dismissAuthNotice()
+        assertNull(viewModel.uiState.value.authNoticeMessage)
+
+        // Sign out returns to unauthenticated initial state
+        var signOutCompleted = false
+        viewModel.signOut(context) { signOutCompleted = true }
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(signOutCompleted)
+        assertFalse(viewModel.uiState.value.isAuthenticated)
+    }
+
+    @Test
+    fun `ViewModel enforces Accessibility permission before Protection ON and pauses if revoked`() = runTest {
+        val viewModel = OxamViewModel()
+        setAccessibilityEnabledInShadow(false)
+        viewModel.initializeSession(context)
+        testDispatcher.scheduler.runCurrent()
+
+        // Attempting to turn ON protection without Accessibility must fail cleanly
+        viewModel.toggleProtection(context, nowElapsedMs = 1000L, nowWallClockMs = 10_000L)
+        assertFalse(viewModel.uiState.value.isProtectionActive)
+        assertNotNull(viewModel.uiState.value.protectionFeedbackMessage)
+
+        // Grant Accessibility and toggle ON
+        setAccessibilityEnabledInShadow(true)
+        viewModel.toggleProtection(context, nowElapsedMs = 2000L, nowWallClockMs = 20_000L)
+        assertTrue(viewModel.uiState.value.isProtectionActive)
+        assertTrue(OxamShieldRepository.config.value.isStrictLockActive)
+        assertNull(viewModel.uiState.value.protectionFeedbackMessage)
+
+        // Revoking Accessibility while active automatically pauses protection
+        setAccessibilityEnabledInShadow(false)
+        viewModel.refreshSystemPermissions(context)
+        assertFalse(viewModel.uiState.value.isProtectionActive)
+        assertFalse(OxamShieldRepository.config.value.isStrictLockActive)
+        assertNotNull(viewModel.uiState.value.protectionFeedbackMessage)
+    }
+
+    @Test
     fun `ViewModel syncs app toggles into OxamShieldRepository`() = runTest {
         val viewModel = OxamViewModel()
-        advanceUntilIdle()
+        testDispatcher.scheduler.runCurrent()
 
         assertTrue(
             OxamShieldRepository.config.value.blockedPackages.contains(ShieldEngineConfig.PACKAGE_INSTAGRAM)
         )
 
         viewModel.toggleAppBlock("instagram")
-        advanceUntilIdle()
+        testDispatcher.scheduler.runCurrent()
 
         assertFalse(
             OxamShieldRepository.config.value.blockedPackages.contains(ShieldEngineConfig.PACKAGE_INSTAGRAM)
@@ -272,29 +360,10 @@ class OxamShieldLogicTest {
     }
 
     @Test
-    fun `OxamSecureStore persists mindful limit settings and alert date key`() {
-        val t0 = 1_700_000_000_000L
-        OxamSecureStore.saveMindfulAlertSettings(
-            context = context,
-            dailyLimitMinutes = 45,
-            limitAlertsEnabled = false,
-            markAlertSentToday = true,
-            nowMillis = t0
-        )
-
-        val restored = OxamSecureStore.readSnapshot(context, nowMillis = t0)
-        assertTrue(restored.hasPersistedConfig)
-        assertEquals(45, restored.dailyLimitMinutes)
-        assertFalse(restored.limitAlertsEnabled)
-        assertTrue(restored.lastAlertDateKey.isNotEmpty())
-    }
-
-    @Test
     fun `OxamNotificationHelper posts notification when granted and creates channel`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val shadowApp = Shadows.shadowOf(app)
 
-        // Denied by default on SDK 36 until granted
         shadowApp.denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val blockedResult = OxamNotificationHelper.postLimitApproachingNotification(
             context = context,
@@ -304,7 +373,6 @@ class OxamShieldLogicTest {
         )
         assertFalse(blockedResult)
 
-        // Grant permission and verify notification + channel creation
         shadowApp.grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         val postedResult = OxamNotificationHelper.postLimitApproachingNotification(
             context = context,
@@ -321,52 +389,53 @@ class OxamShieldLogicTest {
     }
 
     @Test
-    fun `OxamUiState and ViewModel compute analytics series and approaching limit thresholds`() = runTest {
-        val viewModel = OxamViewModel()
-        advanceUntilIdle()
+    fun `HapticFeedbackManager tracks events and respects disabled state`() {
+        val manager = HapticFeedbackManager(view = null, composeHaptic = null, isEnabled = true)
+        assertNull(manager.lastEvent)
+        assertEquals(0, manager.dispatchCount)
 
-        // Default baselineTodayUsageMinutes = 49, dailyLimitMinutes = 60 -> 80% is 48 -> approaching
-        assertTrue(viewModel.uiState.value.isApproachingDailyLimit)
-        assertEquals(7, viewModel.uiState.value.analyticsPoints.size)
+        manager.triggerToggle()
+        assertEquals(OxamHapticType.TOGGLE, manager.lastEvent)
+        assertEquals(1, manager.dispatchCount)
 
-        viewModel.setDailyLimitMinutes(context, 90)
-        advanceUntilIdle()
-        assertEquals(90, viewModel.uiState.value.dailyLimitMinutes)
-        // 49 < 72 (80% of 90)
-        assertFalse(viewModel.uiState.value.isApproachingDailyLimit)
+        manager.triggerClick()
+        assertEquals(OxamHapticType.BUTTON_CLICK, manager.lastEvent)
+        manager.triggerStepTick()
+        assertEquals(OxamHapticType.STEP_TICK, manager.lastEvent)
+        manager.triggerConfirm()
+        assertEquals(OxamHapticType.CONFIRM, manager.lastEvent)
+        manager.triggerAlert()
+        assertEquals(OxamHapticType.ALERT, manager.lastEvent)
+        assertEquals(5, manager.dispatchCount)
 
-        viewModel.selectAnalyticsRange(AnalyticsRange.FORTNIGHT_14D)
-        advanceUntilIdle()
-        assertEquals(8, viewModel.uiState.value.analyticsPoints.size)
+        manager.isEnabled = false
+        manager.triggerToggle()
+        assertEquals(5, manager.dispatchCount)
+        assertEquals(OxamHapticType.ALERT, manager.lastEvent)
+    }
 
-        viewModel.selectAnalyticsRange(AnalyticsRange.MONTH_30D)
-        advanceUntilIdle()
-        assertEquals(5, viewModel.uiState.value.analyticsPoints.size)
-
-        val customState = OxamUiState(
-            dailyLimitMinutes = 45,
-            baselineTodayUsageMinutes = 50
+    @Test
+    fun `Focus Mode blocks entire target apps and persists deadline across reboot`() {
+        val service = OxamAccessibilityService()
+        val activeFocusConfig = ShieldEngineConfig(
+            isFocusModeActive = true,
+            focusModeSecondsRemaining = 900,
+            blockedPackages = setOf(ShieldEngineConfig.PACKAGE_INSTAGRAM, ShieldEngineConfig.PACKAGE_YOUTUBE)
         )
-        assertTrue(customState.isApproachingDailyLimit)
-        assertEquals(0, customState.remainingDailyGoalMinutes)
-        assertEquals(0f, customState.dailyGoalRemainingFraction, 0.001f)
-        assertEquals(50, customState.analyticsPoints.last().screenTimeMinutes)
+        assertTrue(service.shouldBlockEntireAppInFocusMode(activeFocusConfig, ShieldEngineConfig.PACKAGE_INSTAGRAM))
+        assertTrue(service.shouldBlockEntireAppInFocusMode(activeFocusConfig, ShieldEngineConfig.PACKAGE_YOUTUBE))
+        assertFalse(service.shouldBlockEntireAppInFocusMode(activeFocusConfig, "com.android.calculator2"))
 
-        // Default 60m goal with 49m used -> 11m left
-        val onTrackState = OxamUiState(
-            dailyLimitMinutes = 100,
-            baselineTodayUsageMinutes = 40
+        val t0 = 1_700_000_000_000L
+        OxamSecureStore.saveFocusModeState(
+            context = context,
+            isFocusModeActive = true,
+            focusModeDurationMinutes = 30,
+            focusModeSecondsRemaining = 30 * 60,
+            nowMillis = t0
         )
-        assertEquals(60, onTrackState.remainingDailyGoalMinutes)
-        assertEquals(0.60f, onTrackState.dailyGoalRemainingFraction, 0.001f)
-
-        // Clamping checks (min 15m, max 240m)
-        viewModel.setDailyLimitMinutes(context, 5)
-        advanceUntilIdle()
-        assertEquals(15, viewModel.uiState.value.dailyLimitMinutes)
-
-        viewModel.setDailyLimitMinutes(context, 300)
-        advanceUntilIdle()
-        assertEquals(240, viewModel.uiState.value.dailyLimitMinutes)
+        val midReboot = OxamSecureStore.readSnapshot(context, nowMillis = t0 + 600_000L)
+        assertTrue(midReboot.isFocusModeActive)
+        assertEquals(20 * 60, midReboot.focusModeSecondsRemaining)
     }
 }

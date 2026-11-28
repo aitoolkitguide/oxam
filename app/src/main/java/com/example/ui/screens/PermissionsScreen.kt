@@ -3,8 +3,8 @@ package com.example.ui.screens
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,28 +19,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AdminPanelSettings
-import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.QueryStats
-import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,10 +52,20 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.model.OxamUiState
+import com.example.ui.components.ClayButton
+import com.example.ui.components.ClayCard
+import com.example.ui.components.OxamLogoBadge
 import com.example.ui.components.OxamScreenFrame
 import com.example.ui.components.OxamStatusPill
-import com.example.ui.components.OxamSurfaceCard
-import com.example.ui.components.OxamTopBar
+import com.example.ui.haptics.LocalHapticFeedbackManager
+import com.example.ui.theme.MavlyCoolGray
+import com.example.ui.theme.MavlyDeepSlate
+import com.example.ui.theme.MavlyGhostWhite
+import com.example.ui.theme.MavlyPureWhite
+import com.example.ui.theme.MavlySignatureRed
+import com.example.ui.theme.MavlySignatureRedBorder
+import com.example.ui.theme.MavlySignatureRedTint
+import com.example.ui.theme.MavlySoftBorder
 
 @Composable
 fun PermissionsScreen(
@@ -66,12 +73,13 @@ fun PermissionsScreen(
     onRefreshPermissions: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
+    onOpenBatteryOptimizationSettings: () -> Unit,
     buildDeviceAdminIntent: () -> Intent,
-    onContinueToLogin: () -> Unit,
-    onBack: () -> Unit
+    onAllRequiredPermissionsVerified: () -> Unit
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
+    val haptics = LocalHapticFeedbackManager.current
 
     val deviceAdminLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -79,7 +87,7 @@ fun PermissionsScreen(
         onRefreshPermissions()
     }
 
-    // Live permissions state checker: refreshes on entry and whenever returning from Android System Settings
+    // Live verification on entry and whenever returning from Android System Settings
     DisposableEffect(lifecycleOwner, context) {
         onRefreshPermissions()
         val observer = LifecycleEventObserver { _, event ->
@@ -93,72 +101,119 @@ fun PermissionsScreen(
         }
     }
 
-    val allGranted = uiState.accessibilityGranted && uiState.usageAccessGranted && uiState.deviceAdminActive
+    // Automatically advance to the Main Timer Screen once all REQUIRED permissions are verified
+    LaunchedEffect(uiState.requiredPermissionsGranted) {
+        if (uiState.requiredPermissionsGranted) {
+            onAllRequiredPermissionsVerified()
+        }
+    }
 
-    OxamScreenFrame(
-        glowColor = if (allGranted) MaterialTheme.colorScheme.primary else null
-    ) {
+    OxamScreenFrame {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            OxamTopBar(
-                title = "System Permissions",
-                navigationIcon = Icons.AutoMirrored.Rounded.ArrowBack,
-                navigationContentDescription = stringResource(id = R.string.cd_back),
-                onNavigationClick = onBack,
-                trailing = {
-                    OxamStatusPill(
-                        label = if (allGranted) "HARDENED" else "STEP 01/02",
-                        accentColor = if (allGranted) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        showDot = allGranted
+            // Minimal Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OxamLogoBadge(size = 42.dp)
+                    Text(
+                        text = stringResource(id = R.string.app_name),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MavlyDeepSlate
                     )
                 }
-            )
+
+                OxamStatusPill(
+                    label = if (uiState.requiredPermissionsGranted) "VERIFIED" else "SETUP",
+                    accentColor = if (uiState.requiredPermissionsGranted) MavlySignatureRed else MavlyCoolGray,
+                    showDot = uiState.requiredPermissionsGranted
+                )
+            }
 
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                    .padding(horizontal = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
-                    text = "Enable Tamper-Proof Shields",
+                    text = stringResource(id = R.string.permissions_headline),
                     style = MaterialTheme.typography.headlineLarge,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = "Tap each card to grant native Android privileges. Oxam automatically refreshes status as soon as you return.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MavlyDeepSlate
                 )
 
-                PermissionCard(
+                Text(
+                    text = stringResource(id = R.string.permissions_subtitle),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MavlyCoolGray
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = "REQUIRED",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MavlySignatureRed
+                )
+
+                ClayPermissionCard(
                     title = "Accessibility Service",
-                    badgeText = "REEL BLOCKER & SHADE GUARD",
-                    description = "Scans Reels/Shorts/Spotlight tabs and blocks Quick Settings or Settings bypasses during Strict Lock.",
+                    explanation = "Identifies and blocks distracting Reels, Shorts, and Spotlight feeds while keeping helpful content accessible.",
                     icon = Icons.Rounded.AccessibilityNew,
                     granted = uiState.accessibilityGranted,
-                    actionLabel = "OPEN ACCESSIBILITY SETTINGS",
-                    onClick = onOpenAccessibilitySettings,
+                    isRequired = true,
+                    actionLabel = if (uiState.accessibilityGranted) "Granted" else "Grant Access",
+                    onClick = {
+                        haptics.triggerClick()
+                        onOpenAccessibilitySettings()
+                    },
                     testTag = "accessibility_permission_toggle"
                 )
 
-                PermissionCard(
+                ClayPermissionCard(
+                    title = "Usage Access",
+                    explanation = "Verifies foreground app activity so Oxam knows when protected apps are opened.",
+                    icon = Icons.Rounded.QueryStats,
+                    granted = uiState.usageAccessGranted,
+                    isRequired = true,
+                    actionLabel = if (uiState.usageAccessGranted) "Granted" else "Grant Access",
+                    onClick = {
+                        haptics.triggerClick()
+                        onOpenUsageAccessSettings()
+                    },
+                    testTag = "usage_permission_toggle"
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = "OPTIONAL HARDENING",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MavlyCoolGray
+                )
+
+                ClayPermissionCard(
                     title = "Device Administrator",
-                    badgeText = "ANTI-UNINSTALL DPC GUARD",
-                    description = "Prevents app uninstallation and locks out admin revocation while a Strict Lock countdown is active.",
+                    explanation = "Prevents accidental tampering or uninstallation while Oxam protection is turned on.",
                     icon = Icons.Rounded.AdminPanelSettings,
                     granted = uiState.deviceAdminActive,
-                    actionLabel = "ACTIVATE DEVICE ADMIN",
+                    isRequired = false,
+                    actionLabel = if (uiState.deviceAdminActive) "Active" else "Enable",
                     onClick = {
+                        haptics.triggerClick()
                         runCatching {
                             deviceAdminLauncher.launch(buildDeviceAdminIntent())
                         }
@@ -166,106 +221,74 @@ fun PermissionsScreen(
                     testTag = "device_admin_permission_toggle"
                 )
 
-                PermissionCard(
-                    title = "Usage Access",
-                    badgeText = "SCREEN TIME TELEMETRY",
-                    description = "Reads foreground app usage statistics so Oxam can measure daily Instagram, YouTube, TikTok, and Snapchat screen time.",
-                    icon = Icons.Rounded.QueryStats,
-                    granted = uiState.usageAccessGranted,
-                    actionLabel = "OPEN USAGE ACCESS SETTINGS",
-                    onClick = onOpenUsageAccessSettings,
-                    testTag = "usage_permission_toggle"
+                ClayPermissionCard(
+                    title = "Battery Exclusion",
+                    explanation = "Keeps Oxam's protection service uninterrupted in the background.",
+                    icon = Icons.Rounded.BatteryChargingFull,
+                    granted = uiState.batteryOptimizationIgnored,
+                    isRequired = false,
+                    actionLabel = if (uiState.batteryOptimizationIgnored) "Allowed" else "Allow",
+                    onClick = {
+                        haptics.triggerClick()
+                        onOpenBatteryOptimizationSettings()
+                    },
+                    testTag = "battery_permission_toggle"
                 )
 
-                OxamSurfaceCard(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    borderColor = MaterialTheme.colorScheme.outline
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "AES-256 Encrypted Storage: Timers and quotas survive device reboots locally.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                Spacer(modifier = Modifier.height(8.dp))
             }
 
+            // Bottom Primary CTA & Retry Check
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Button(
+                ClayButton(
                     onClick = {
+                        haptics.triggerClick()
                         when {
-                            allGranted -> onContinueToLogin()
+                            uiState.requiredPermissionsGranted -> onAllRequiredPermissionsVerified()
                             !uiState.accessibilityGranted -> onOpenAccessibilitySettings()
-                            !uiState.deviceAdminActive -> runCatching {
-                                deviceAdminLauncher.launch(buildDeviceAdminIntent())
-                            }
                             else -> onOpenUsageAccessSettings()
                         }
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(58.dp)
-                        .testTag("grant_permissions_button"),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    )
+                    isPrimary = true,
+                    modifier = Modifier.testTag("grant_permissions_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.VerifiedUser,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = when {
-                            allGranted -> stringResource(id = R.string.btn_grant_continue)
-                            !uiState.accessibilityGranted -> "Open Accessibility Settings"
-                            !uiState.deviceAdminActive -> "Activate Device Admin"
-                            else -> "Open Usage Access Settings"
+                            uiState.requiredPermissionsGranted -> "Continue to Focus Timer"
+                            !uiState.accessibilityGranted -> "Enable Accessibility Service"
+                            else -> "Enable Usage Access"
                         },
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MavlyPureWhite,
                         fontWeight = FontWeight.Bold
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
                     )
                 }
 
-                if (!allGranted) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    TextButton(
-                        onClick = onContinueToLogin,
-                        modifier = Modifier.testTag("skip_permissions_button")
-                    ) {
-                        Text(
-                            text = "Continue to Login (Configure Later)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                TextButton(
+                    onClick = {
+                        haptics.triggerStepTick()
+                        onRefreshPermissions()
+                    },
+                    modifier = Modifier.testTag("verify_permissions_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = MavlyCoolGray,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Re-check Permissions",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MavlyCoolGray
+                    )
                 }
             }
         }
@@ -273,136 +296,108 @@ fun PermissionsScreen(
 }
 
 @Composable
-private fun PermissionCard(
+private fun ClayPermissionCard(
     title: String,
-    badgeText: String,
-    description: String,
+    explanation: String,
     icon: ImageVector,
     granted: Boolean,
+    isRequired: Boolean,
     actionLabel: String,
     onClick: () -> Unit,
     testTag: String
 ) {
-    val accent = if (granted) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    OxamSurfaceCard(
-        borderColor = if (granted) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-        } else {
-            MaterialTheme.colorScheme.outline
-        },
+    ClayCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag),
+        cornerRadius = 26.dp,
+        borderColor = if (granted) MavlySignatureRedBorder else MavlySoftBorder,
         onClick = onClick
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (granted) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = title,
-                        tint = accent,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accent
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-
-                Switch(
-                    checked = granted,
-                    onCheckedChange = { onClick() },
-                    modifier = Modifier.testTag(testTag),
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary,
-                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        uncheckedTrackColor = MaterialTheme.colorScheme.secondaryContainer,
-                        uncheckedBorderColor = MaterialTheme.colorScheme.outline
-                    )
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = if (granted) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.secondaryContainer
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (granted) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
-                    } else {
-                        MaterialTheme.colorScheme.outline
-                    }
-                )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                        text = if (granted) "GRANTED • ACTIVE" else actionLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accent
-                    )
-                    if (!granted) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (granted) MavlySignatureRedTint else MavlyGhostWhite)
+                            .border(
+                                1.dp,
+                                if (granted) MavlySignatureRedBorder else MavlySoftBorder,
+                                RoundedCornerShape(16.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            imageVector = icon,
+                            contentDescription = title,
+                            tint = if (granted) MavlySignatureRed else MavlyDeepSlate,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MavlyDeepSlate
+                        )
+                        Text(
+                            text = if (isRequired) "Required" else "Optional",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isRequired && !granted) MavlySignatureRed else MavlyCoolGray
+                        )
+                    }
+                }
+
+                // Status & Action Pill
+                Surface(
+                    shape = CircleShape,
+                    color = if (granted) MavlySignatureRedTint else MavlyGhostWhite,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        if (granted) MavlySignatureRedBorder else MavlySoftBorder
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (granted) Icons.Rounded.CheckCircle else Icons.AutoMirrored.Rounded.OpenInNew,
                             contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(12.dp)
+                            tint = if (granted) MavlySignatureRed else MavlyDeepSlate,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = actionLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (granted) MavlySignatureRed else MavlyDeepSlate
                         )
                     }
                 }
             }
+
+            Text(
+                text = explanation,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MavlyCoolGray
+            )
         }
     }
 }

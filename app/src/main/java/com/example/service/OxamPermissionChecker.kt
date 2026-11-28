@@ -1,88 +1,158 @@
 package com.example.service
 
+import android.Manifest
+import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
+import android.content.ComponentName
 import android.content.Context
-import com.example.permission.PermissionSnapshot
-import com.example.permission.SmartPermissionManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.os.Process
+import android.provider.Settings
+import android.text.TextUtils
+import androidx.core.content.ContextCompat
 import java.util.Calendar
 
-data class SystemPermissionsStatus(
-    val accessibilityEnabled: Boolean,
-    val usageAccessGranted: Boolean,
-    val deviceAdminActive: Boolean,
-    val batteryOptimizationIgnored: Boolean,
-    val notificationPermissionGranted: Boolean,
-    val snapshot: PermissionSnapshot? = null
-)
-
-/**
- * Facade over [SmartPermissionManager] preserving concise status queries and
- * UsageStats aggregation for existing callers.
- */
 object OxamPermissionChecker {
 
-    fun checkPermissions(context: Context): SystemPermissionsStatus {
-        val snapshot = SmartPermissionManager.inspect(context)
-        return SystemPermissionsStatus(
-            accessibilityEnabled = snapshot.accessibilityGranted,
-            usageAccessGranted = snapshot.usageAccessGranted,
-            deviceAdminActive = snapshot.deviceAdminActive,
-            batteryOptimizationIgnored = snapshot.batteryOptimizationIgnored,
-            notificationPermissionGranted = snapshot.notificationPermissionGranted,
-            snapshot = snapshot
-        )
-    }
+    fun isAccessibilityEnabled(context: Context): Boolean {
+        return runCatching {
+            val expectedComponent = ComponentName(context, OxamAccessibilityService::class.java)
+            val enabledServices = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return false
 
-    fun isBatteryOptimizationIgnored(context: Context): Boolean =
-        SmartPermissionManager.isBatteryOptimizationIgnored(context)
-
-    fun hasNotificationPermission(context: Context): Boolean =
-        SmartPermissionManager.hasNotificationPermission(context)
-
-    fun isAccessibilityServiceEnabled(context: Context): Boolean =
-        SmartPermissionManager.isAccessibilityServiceEnabled(context)
-
-    fun isUsageAccessGranted(context: Context): Boolean =
-        SmartPermissionManager.isUsageAccessGranted(context)
-
-    fun queryTodayTargetUsageMinutes(context: Context): Map<String, Int> {
-        if (!isUsageAccessGranted(context)) return emptyMap()
-        return try {
-            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-                ?: return emptyMap()
-            val cal = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            val now = System.currentTimeMillis()
-            val aggregated = usm.queryAndAggregateUsageStats(cal.timeInMillis, now)
-            val result = mutableMapOf<String, Int>()
-            aggregated.forEach { (pkg, usageStats) ->
-                val minutes = (usageStats.totalTimeInForeground / 60_000L).toInt()
-                if (minutes > 0) {
-                    result[pkg] = minutes
+            val splitter = TextUtils.SimpleStringSplitter(':')
+            splitter.setString(enabledServices)
+            while (splitter.hasNext()) {
+                val componentString = splitter.next()
+                val enabledComponent = ComponentName.unflattenFromString(componentString)
+                if (enabledComponent == expectedComponent) {
+                    return true
                 }
             }
-            result
-        } catch (_: Exception) {
-            emptyMap()
+            false
+        }.getOrDefault(false)
+    }
+
+    fun isUsageAccessGranted(context: Context): Boolean {
+        return runCatching {
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    context.packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    context.packageName
+                )
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        }.getOrDefault(false)
+    }
+
+    fun isBatteryOptimizationIgnored(context: Context): Boolean {
+        return runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+            pm.isIgnoringBatteryOptimizations(context.packageName)
+        }.getOrDefault(false)
+    }
+
+    fun isNotificationPermissionGranted(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
         }
     }
 
-    fun openAccessibilitySettings(context: Context): Boolean =
-        SmartPermissionManager.openAccessibilitySettings(context)
+    fun isOverlayPermissionGranted(context: Context): Boolean {
+        return runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+    }
 
-    fun openAppDetailsForRestrictedSettings(context: Context): Boolean =
-        SmartPermissionManager.openAppDetailsForRestrictedSettings(context)
+    fun queryTodayTargetUsageMinutes(
+        context: Context,
+        targetPackages: Set<String>
+    ): Map<String, Int> {
+        if (!isUsageAccessGranted(context) || targetPackages.isEmpty()) {
+            return emptyMap()
+        }
+        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+            ?: return emptyMap()
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val start = cal.timeInMillis
+        val end = System.currentTimeMillis()
+        val stats = runCatching {
+            usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, end)
+        }.getOrNull().orEmpty()
 
-    fun openUsageAccessSettings(context: Context): Boolean =
-        SmartPermissionManager.openUsageAccessSettings(context)
+        val result = mutableMapOf<String, Int>()
+        stats.forEach { entry ->
+            if (entry.packageName in targetPackages) {
+                val mins = (entry.totalTimeInForeground / 60_000L).toInt()
+                val prev = result[entry.packageName] ?: 0
+                result[entry.packageName] = maxOf(prev, mins)
+            }
+        }
+        return result
+    }
 
-    fun openBatteryOptimizationSettings(context: Context): Boolean =
-        SmartPermissionManager.openBatteryOptimizationSettings(context)
+    fun openAccessibilitySettings(context: Context): Boolean {
+        return launchSettingsIntent(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
 
-    fun openOemBackgroundSettings(context: Context): Boolean =
-        SmartPermissionManager.openOemBackgroundSettings(context)
+    fun openAppDetailsForRestrictedSettings(context: Context): Boolean {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+        return launchSettingsIntent(context, intent)
+    }
+
+    fun openUsageAccessSettings(context: Context): Boolean {
+        return launchSettingsIntent(context, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+    }
+
+    fun openBatteryOptimizationSettings(context: Context): Boolean {
+        val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+        return launchSettingsIntent(context, directIntent) ||
+            launchSettingsIntent(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+
+    fun openNotificationSettings(context: Context): Boolean {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+        return launchSettingsIntent(context, intent) || openAppDetailsForRestrictedSettings(context)
+    }
+
+    fun openOemBackgroundSettings(context: Context): Boolean {
+        return openAppDetailsForRestrictedSettings(context)
+    }
+
+    private fun launchSettingsIntent(context: Context, intent: Intent): Boolean {
+        return runCatching {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
 }

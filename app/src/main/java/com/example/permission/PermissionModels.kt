@@ -1,134 +1,91 @@
 package com.example.permission
 
-enum class PermissionId {
-    ACCESSIBILITY_SERVICE,
-    USAGE_ACCESS,
-    DISPLAY_OVER_OTHER_APPS,
-    FOREGROUND_SERVICE,
-    POST_NOTIFICATIONS,
-    BATTERY_OPTIMIZATION
+enum class PermissionId(val title: String) {
+    ACCESSIBILITY("Accessibility Service"),
+    USAGE_ACCESS("Usage Access"),
+    NOTIFICATIONS("Notifications"),
+    BATTERY_OPTIMIZATION("Battery Optimization"),
+    OVERLAY("Display Over Other Apps"),
+    DEVICE_ADMIN("Device Admin Hardening")
 }
 
-enum class PermissionState {
-    NOT_REQUESTED,
-    REQUESTED,
-    DENIED,
-    RESTRICTED,
-    GRANTED,
-    UNSUPPORTED,
-    ERROR
+enum class PermissionStatus(val label: String) {
+    NOT_REQUESTED("Not Requested"),
+    REQUESTED("Requested"),
+    DENIED("Denied"),
+    RESTRICTED("Restricted"),
+    GRANTED("Granted"),
+    UNSUPPORTED("Unsupported"),
+    ERROR("Error");
+
+    val isGranted: Boolean
+        get() = this == GRANTED
 }
 
-enum class InstallOrigin(val displayLabel: String) {
-    PLAY_STORE("Google Play Store"),
-    SESSION_INSTALLER("Verified App Store"),
-    SIDELOADED_OR_UNKNOWN("Sideloaded / Direct APK"),
-    SYSTEM_OR_ADB("System / ADB Installer")
+data class PermissionStateRecord(
+    val permissionId: PermissionId,
+    val permissionStatus: PermissionStatus,
+    val lastVerifiedAt: Long = 0L,
+    val failureReason: String? = null
+)
+
+enum class InstallOrigin(val label: String) {
+    PLAY_STORE("Google Play"),
+    SIDELOAD_OR_ADB("Sideload / Direct APK"),
+    UNKNOWN("Unknown Source")
 }
 
 enum class OemFamily(val displayName: String) {
-    GOOGLE_PIXEL("Google Pixel"),
+    STOCK_GOOGLE("Pixel / Stock Android"),
     SAMSUNG("Samsung One UI"),
-    XIAOMI_HYPEROS("Xiaomi HyperOS / MIUI"),
-    ONEPLUS_OXYGENOS("OnePlus OxygenOS"),
-    OPPO_COLOROS("OPPO ColorOS"),
-    VIVO_FUNTOUCH("Vivo Funtouch OS"),
-    REALME_UI("Realme UI"),
-    MOTOROLA("Motorola"),
-    GENERIC_AOSP("Standard Android")
+    XIAOMI("Xiaomi / HyperOS / MIUI"),
+    OPPO_REALME("OPPO / Realme / ColorOS"),
+    ONEPLUS("OnePlus / OxygenOS"),
+    VIVO("vivo / FuntouchOS"),
+    OTHER("Android Device")
 }
 
 data class OemGuidance(
-    val oemFamily: OemFamily,
-    val backgroundKillRisk: String,
+    val family: OemFamily,
     val autostartSupported: Boolean,
-    val securityAppRestrictionNote: String?,
+    val securityAppRestrictionNote: String,
     val manualSteps: List<String>
 )
 
-data class AccessibilityHealthState(
-    val permissionEnabledInSettings: Boolean = false,
-    val serviceBoundAndConnected: Boolean = false,
-    val serviceOperational: Boolean = false,
-    val disconnectedUnexpectedly: Boolean = false,
-    val lastDisconnectReason: String? = null,
-    val unexpectedDisconnectCount: Int = 0
-)
+enum class AccessibilityHealthState(val label: String) {
+    NOT_ENABLED("Not Enabled"),
+    ENABLED_STOPPED("Enabled, Service Disconnected"),
+    ACTIVE_HEALTHY("Connected & Operational")
+}
 
 data class PermissionDiagnostic(
     val id: PermissionId,
-    val title: String,
+    val status: PermissionStatus,
     val isRequired: Boolean,
-    val state: PermissionState,
-    val supportedApiRange: IntRange,
-    val settingsActionDescription: String,
-    val verificationMethod: String,
-    val failureReason: String? = null,
-    val recoverySteps: List<String> = emptyList(),
-    val restrictedSettingsLikely: Boolean = false,
-    val advancedProtectionBlocked: Boolean = false
-) {
-    val isGranted: Boolean
-        get() = state == PermissionState.GRANTED
-}
+    val lastVerifiedAt: Long,
+    val detail: String,
+    val remediationHint: String,
+    val failureReason: String? = null
+)
 
 data class PermissionSnapshot(
-    val androidApiLevel: Int,
-    val androidVersionLabel: String,
-    val oemFamily: OemFamily,
-    val oemGuidance: OemGuidance,
-    val installOrigin: InstallOrigin,
-    val isAdvancedProtectionEnabled: Boolean,
-    val isBackgroundRestricted: Boolean,
-    val devicePolicyBlocksAccessibility: Boolean,
-    val accessibilityHealth: AccessibilityHealthState,
-    val deviceAdminActive: Boolean,
-    val isDeviceOwner: Boolean,
-    val isProfileOwner: Boolean,
-    val diagnostics: Map<PermissionId, PermissionDiagnostic>
+    val diagnostics: List<PermissionDiagnostic> = emptyList(),
+    val records: Map<PermissionId, PermissionStateRecord> = emptyMap(),
+    val installOrigin: InstallOrigin = InstallOrigin.UNKNOWN,
+    val oemGuidance: OemGuidance = OemGuidance(
+        family = OemFamily.OTHER,
+        autostartSupported = false,
+        securityAppRestrictionNote = "Keep Oxam unrestricted in battery settings.",
+        manualSteps = emptyList()
+    ),
+    val accessibilityHealth: AccessibilityHealthState = AccessibilityHealthState.NOT_ENABLED,
+    val restrictedSettingsLikely: Boolean = false,
+    val lastVerifiedAt: Long = 0L
 ) {
-    fun diagnostic(id: PermissionId): PermissionDiagnostic? = diagnostics[id]
+    val allRequiredGranted: Boolean
+        get() = diagnostics.filter { it.isRequired }.all { it.status == PermissionStatus.GRANTED }
 
-    val accessibilityState: PermissionState
-        get() = diagnostics[PermissionId.ACCESSIBILITY_SERVICE]?.state ?: PermissionState.NOT_REQUESTED
-
-    val usageAccessState: PermissionState
-        get() = diagnostics[PermissionId.USAGE_ACCESS]?.state ?: PermissionState.NOT_REQUESTED
-
-    val batteryOptimizationState: PermissionState
-        get() = diagnostics[PermissionId.BATTERY_OPTIMIZATION]?.state ?: PermissionState.NOT_REQUESTED
-
-    val notificationState: PermissionState
-        get() = diagnostics[PermissionId.POST_NOTIFICATIONS]?.state ?: PermissionState.NOT_REQUESTED
-
-    val foregroundServiceState: PermissionState
-        get() = diagnostics[PermissionId.FOREGROUND_SERVICE]?.state ?: PermissionState.GRANTED
-
-    val displayOverOtherAppsState: PermissionState
-        get() = diagnostics[PermissionId.DISPLAY_OVER_OTHER_APPS]?.state ?: PermissionState.UNSUPPORTED
-
-    val accessibilityGranted: Boolean
-        get() = accessibilityState == PermissionState.GRANTED
-
-    val usageAccessGranted: Boolean
-        get() = usageAccessState == PermissionState.GRANTED
-
-    val batteryOptimizationIgnored: Boolean
-        get() = batteryOptimizationState == PermissionState.GRANTED
-
-    val notificationPermissionGranted: Boolean
-        get() = notificationState == PermissionState.GRANTED
-
-    val restrictedSettingsSuspected: Boolean
-        get() = diagnostics[PermissionId.ACCESSIBILITY_SERVICE]?.restrictedSettingsLikely == true
-
-    val requiredPermissionsGranted: Boolean
-        get() = accessibilityGranted && usageAccessGranted
-
-    val failingDiagnostics: List<PermissionDiagnostic>
-        get() = diagnostics.values.filter {
-            it.state == PermissionState.RESTRICTED ||
-                it.state == PermissionState.DENIED ||
-                it.state == PermissionState.ERROR
-        }
+    fun statusOf(id: PermissionId): PermissionStatus {
+        return records[id]?.permissionStatus ?: PermissionStatus.NOT_REQUESTED
+    }
 }

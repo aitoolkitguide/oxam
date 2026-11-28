@@ -1,121 +1,101 @@
 package com.example.ui.haptics
 
-import android.os.Build
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Stable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 
-enum class OxamHapticType {
-    TOGGLE,
-    BUTTON_CLICK,
-    STEP_TICK,
-    CONFIRM,
-    ALERT
-}
-
-/**
- * Centralized tactile feedback controller for Oxam's minimalist UI.
- * Uses Android's system [View.performHapticFeedback] (and Compose [HapticFeedback] fallback)
- * so toggle switches and primary buttons feel crisp without requiring extra OS permissions.
- */
-@Stable
 class HapticFeedbackManager(
-    private val view: View? = null,
-    private val composeHaptic: HapticFeedback? = null,
-    var isEnabled: Boolean = true
+    private val view: View,
+    private val composeHaptics: HapticFeedback
 ) {
-    var lastEvent: OxamHapticType? = null
-        private set
-    var dispatchCount: Int = 0
-        private set
-
-    fun triggerToggle() = dispatch(OxamHapticType.TOGGLE)
-
-    fun triggerClick() = dispatch(OxamHapticType.BUTTON_CLICK)
-
-    fun triggerStepTick() = dispatch(OxamHapticType.STEP_TICK)
-
-    fun triggerConfirm() = dispatch(OxamHapticType.CONFIRM)
-
-    fun triggerAlert() = dispatch(OxamHapticType.ALERT)
-
-    fun dispatch(type: OxamHapticType) {
-        if (!isEnabled) return
-        lastEvent = type
-        dispatchCount += 1
-
-        val performedOnView = view?.let { targetView ->
-            val constant = resolveAndroidConstant(type)
-            runCatching {
-                targetView.performHapticFeedback(constant)
-            }.getOrDefault(false)
-        } ?: false
-
-        if (!performedOnView) {
-            composeHaptic?.let { haptic ->
-                val composeType = when (type) {
-                    OxamHapticType.ALERT, OxamHapticType.CONFIRM -> HapticFeedbackType.LongPress
-                    OxamHapticType.TOGGLE, OxamHapticType.BUTTON_CLICK, OxamHapticType.STEP_TICK ->
-                        HapticFeedbackType.TextHandleMove
-                }
-                runCatching { haptic.performHapticFeedback(composeType) }
-            }
+    fun triggerClick() {
+        runCatching {
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        }.onFailure {
+            composeHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
 
-    internal fun resolveAndroidConstant(type: OxamHapticType): Int {
-        return when (type) {
-            OxamHapticType.TOGGLE -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    HapticFeedbackConstants.TOGGLE_ON
-                } else {
-                    HapticFeedbackConstants.CLOCK_TICK
-                }
-            }
-            OxamHapticType.BUTTON_CLICK -> {
-                HapticFeedbackConstants.CONTEXT_CLICK
-            }
-            OxamHapticType.STEP_TICK -> {
-                HapticFeedbackConstants.CLOCK_TICK
-            }
-            OxamHapticType.CONFIRM -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    HapticFeedbackConstants.CONFIRM
-                } else {
-                    HapticFeedbackConstants.VIRTUAL_KEY
-                }
-            }
-            OxamHapticType.ALERT -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    HapticFeedbackConstants.REJECT
-                } else {
-                    HapticFeedbackConstants.LONG_PRESS
-                }
-            }
+    fun triggerToggle(enabled: Boolean) {
+        val constant = if (enabled) {
+            HapticFeedbackConstants.CONTEXT_CLICK
+        } else {
+            HapticFeedbackConstants.CLOCK_TICK
+        }
+        runCatching {
+            view.performHapticFeedback(constant)
+        }.onFailure {
+            composeHaptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    fun triggerStepTick() {
+        runCatching {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+    }
+
+    fun triggerConfirm() {
+        runCatching {
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }.onFailure {
+            composeHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
+
+    fun triggerAlert() {
+        runCatching {
+            view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+        }.onFailure {
+            composeHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
         }
     }
 }
 
-val LocalHapticFeedbackManager = staticCompositionLocalOf<HapticFeedbackManager> {
-    HapticFeedbackManager()
+val LocalHapticFeedbackManager = staticCompositionLocalOf<HapticFeedbackManager?> { null }
+val LocalReducedMotion = staticCompositionLocalOf { false }
+
+@Composable
+fun rememberReducedMotionPreference(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        val scale = runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            )
+        }.getOrDefault(1f)
+        scale == 0f
+    }
 }
 
 @Composable
-fun rememberHapticFeedbackManager(enabled: Boolean = true): HapticFeedbackManager {
+fun rememberHapticFeedbackManager(): HapticFeedbackManager {
     val view = LocalView.current
-    val composeHaptic = LocalHapticFeedback.current
-    return remember(view, composeHaptic, enabled) {
-        HapticFeedbackManager(
-            view = view,
-            composeHaptic = composeHaptic,
-            isEnabled = enabled
-        )
+    val composeHaptics = LocalHapticFeedback.current
+    return remember(view, composeHaptics) {
+        HapticFeedbackManager(view = view, composeHaptics = composeHaptics)
+    }
+}
+
+@Composable
+fun ProvideOxamHaptics(content: @Composable () -> Unit) {
+    val manager = rememberHapticFeedbackManager()
+    val reducedMotion = rememberReducedMotionPreference()
+    CompositionLocalProvider(
+        LocalHapticFeedbackManager provides manager,
+        LocalReducedMotion provides reducedMotion
+    ) {
+        content()
     }
 }

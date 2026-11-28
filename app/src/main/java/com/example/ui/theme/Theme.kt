@@ -1,25 +1,28 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.shape.RoundedCornerShape
+import android.app.Activity
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Shapes
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 
-private val OxamLightColorScheme = lightColorScheme(
-    primary = MavlySignatureRed,
+private val OxamClayColorScheme = lightColorScheme(
+    primary = MavlyPianoBlack,
     onPrimary = MavlyPureWhite,
-    primaryContainer = MavlySignatureRedTint,
-    onPrimaryContainer = MavlySignatureRed,
-    secondary = MavlyPianoBlack,
+    primaryContainer = MavlyGhostWhite,
+    onPrimaryContainer = MavlyDeepSlate,
+    secondary = MavlyDeepSlate,
     onSecondary = MavlyPureWhite,
-    secondaryContainer = MavlyGhostWhite,
+    secondaryContainer = MavlySlateTint,
     onSecondaryContainer = MavlyDeepSlate,
-    tertiary = MavlyDeepSlate,
+    tertiary = MavlySignatureRed,
     onTertiary = MavlyPureWhite,
-    tertiaryContainer = MavlySlateTint,
-    onTertiaryContainer = MavlyDeepSlate,
+    tertiaryContainer = MavlySignatureRedTint,
+    onTertiaryContainer = MavlySignatureRed,
     background = MavlyGhostWhite,
     onBackground = MavlyDeepSlate,
     surface = MavlyPureWhite,
@@ -27,29 +30,35 @@ private val OxamLightColorScheme = lightColorScheme(
     surfaceVariant = MavlyGhostWhite,
     onSurfaceVariant = MavlyCoolGray,
     outline = MavlySoftBorder,
-    outlineVariant = MavlyCoolGray,
+    outlineVariant = MavlySoftBorder,
     error = MavlySignatureRed,
-    onError = MavlyPureWhite,
-    errorContainer = MavlySignatureRedTint,
-    onErrorContainer = MavlySignatureRed
-)
-
-val OxamShapes = Shapes(
-    extraSmall = RoundedCornerShape(12.dp),
-    small = RoundedCornerShape(16.dp),
-    medium = RoundedCornerShape(24.dp),
-    large = RoundedCornerShape(28.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    onError = MavlyPureWhite
 )
 
 @Composable
 fun OxamTheme(
     content: @Composable () -> Unit
 ) {
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                @Suppress("DEPRECATION")
+                window.statusBarColor = Color.Transparent.toArgb()
+                @Suppress("DEPRECATION")
+                window.navigationBarColor = Color.Transparent.toArgb()
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = true
+                    isAppearanceLightNavigationBars = true
+                }
+            }
+        }
+    }
+
     MaterialTheme(
-        colorScheme = OxamLightColorScheme,
+        colorScheme = OxamClayColorScheme,
         typography = OxamTypography,
-        shapes = OxamShapes,
         content = content
     )
 }

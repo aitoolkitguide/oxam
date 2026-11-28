@@ -1,111 +1,56 @@
 package com.example.session
 
-import com.example.permission.PermissionId
+enum class SessionLifecycleState(val label: String) {
+    IDLE("Idle"),
+    PREPARING("Preparing"),
+    ACTIVE("Active"),
+    DEGRADED("Degraded"),
+    RECOVERING("Recovering"),
+    COMPLETED("Completed"),
+    CANCELLED("Cancelled");
 
-enum class ProtectionSessionState {
-    IDLE,
-    PREPARING,
-    ACTIVE,
-    DEGRADED,
-    RECOVERING,
-    COMPLETED,
-    CANCELLED
+    val isOngoing: Boolean
+        get() = this == PREPARING || this == ACTIVE || this == DEGRADED || this == RECOVERING
 }
 
-enum class FailureReason(val title: String, val defaultExplanation: String) {
-    ACCESSIBILITY_DISABLED(
-        title = "Accessibility Service Disabled",
-        defaultExplanation = "Oxam's Accessibility Service was turned off in Android Settings."
-    ),
-    ACCESSIBILITY_RESTRICTED(
-        title = "Blocked by Restricted Settings",
-        defaultExplanation = "Android blocked Accessibility activation because this build was installed outside Google Play or Restricted Settings is not yet authorized."
-    ),
-    ACCESSIBILITY_DISCONNECTED(
-        title = "Protection Service Disconnected",
-        defaultExplanation = "Android disconnected Oxam's Accessibility Service while protection was active."
-    ),
-    USAGE_ACCESS_REVOKED(
-        title = "Usage Access Revoked",
-        defaultExplanation = "Usage Access permission was revoked in system settings."
-    ),
-    DISPLAY_OVER_OTHER_APPS_REVOKED(
-        title = "Overlay Permission Unavailable",
-        defaultExplanation = "Display Over Other Apps is not granted."
-    ),
-    FOREGROUND_SERVICE_STOPPED(
-        title = "Foreground Service Stopped",
-        defaultExplanation = "The persistent foreground protection monitor stopped or was denied background start."
-    ),
-    APP_PROCESS_KILLED(
-        title = "App Process Restarted",
-        defaultExplanation = "Oxam's process was terminated by the system and restored from encrypted session storage."
-    ),
-    DEVICE_REBOOTED(
-        title = "Device Rebooted",
-        defaultExplanation = "Your device restarted; Oxam reconciled active protection timers from boot anchors."
-    ),
-    BATTERY_RESTRICTED(
-        title = "Background Battery Restricted",
-        defaultExplanation = "Android placed Oxam into Restricted background battery mode, which can stop protection."
-    ),
-    OEM_BACKGROUND_RESTRICTION(
-        title = "Manufacturer Background Limit",
-        defaultExplanation = "Your device manufacturer's battery or autostart manager may freeze Oxam in the background."
-    ),
-    SETTINGS_UNAVAILABLE(
-        title = "Settings Screen Unavailable",
-        defaultExplanation = "This device does not expose the requested settings screen directly."
-    ),
-    ADVANCED_PROTECTION_BLOCKED(
-        title = "Blocked by Android Security Policy",
-        defaultExplanation = "Android Advanced Protection Mode or enterprise policy restricts sideloaded Accessibility Services."
-    ),
-    INVALID_OR_EXPIRED_SESSION(
-        title = "Session Expired or Invalid",
-        defaultExplanation = "The persisted focus session already reached its target end time or had invalid timestamps."
-    )
+enum class RecoveryOption(val label: String, val description: String) {
+    WAIT_COOLDOWN("Mindful Cooldown", "Wait out a mandatory 45-second cooldown before ending protection."),
+    TYPED_COMMITMENT("Commitment Phrase", "Type an intentional commitment phrase to end this session early."),
+    EMERGENCY_CODE("Emergency Unlock", "Enter your emergency unlock code for immediate recovery.")
 }
 
-enum class RecoveryOutcome {
-    RECOVERED,
-    ACTION_REQUIRED,
-    EXHAUSTED,
-    FAILED
-}
-
-data class RecoveryReport(
-    val reason: FailureReason,
-    val relatedPermission: PermissionId?,
-    val outcome: RecoveryOutcome,
-    val attemptNumber: Int,
-    val maxAttempts: Int,
-    val nextBackoffMillis: Long,
-    val actionTaken: String,
-    val userExplanation: String,
-    val timestampMillis: Long = System.currentTimeMillis()
-)
-
-data class ProtectionSessionSnapshot(
+data class ProtectionSession(
     val sessionId: String = "",
-    val state: ProtectionSessionState = ProtectionSessionState.IDLE,
-    val startedAtWallClockMs: Long = 0L,
-    val startedAtElapsedRealtimeMs: Long = 0L,
-    val targetDurationSeconds: Int = 0,
-    val targetEndWallClockMs: Long = 0L,
-    val targetEndElapsedRealtimeMs: Long = 0L,
-    val accumulatedActiveSeconds: Int = 0,
-    val elapsedProtectionSeconds: Int = 0,
-    val remainingTargetSeconds: Int = 0,
-    val bootCountAnchor: Int = -1,
-    val degradedReason: String? = null,
-    val failureReason: FailureReason? = null,
-    val recoveryAttempts: Int = 0,
-    val lastUpdatedWallClockMs: Long = 0L
+    val startTime: Long? = null,
+    val targetEndTime: Long? = null,
+    val actualEndTime: Long? = null,
+    val durationMinutes: Int = 30,
+    val selectedPackages: Set<String> = emptySet(),
+    val sessionStatus: SessionLifecycleState = SessionLifecycleState.IDLE,
+    val strictModeEnabled: Boolean = false,
+    val startElapsedRealtimeMillis: Long? = null,
+    val cooldownUntilMillis: Long? = null,
+    val lastReconciledAtMillis: Long = 0L,
+    val startedBeforeReboot: Boolean = false,
+    val failureReason: String? = null
 ) {
-    val isLiveSession: Boolean
-        get() = state == ProtectionSessionState.PREPARING ||
-            state == ProtectionSessionState.ACTIVE ||
-            state == ProtectionSessionState.DEGRADED ||
-            state == ProtectionSessionState.RECOVERING
+    val isActiveOrOngoing: Boolean
+        get() = sessionStatus.isOngoing
+}
+
+sealed class ActivationResult {
+    data class Activated(val session: ProtectionSession) : ActivationResult()
+    data class Failed(
+        val reason: String,
+        val remediation: String,
+        val requiresAccessibility: Boolean = false,
+        val requiresAppSelection: Boolean = false,
+        val requiresRestrictedSettings: Boolean = false
+    ) : ActivationResult()
+}
+
+sealed class RecoveryResult {
+    data class CooldownStarted(val untilMillis: Long) : RecoveryResult()
+    data class Unlocked(val reason: String) : RecoveryResult()
+    data class Rejected(val reason: String) : RecoveryResult()
 }

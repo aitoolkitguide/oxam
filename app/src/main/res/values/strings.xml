@@ -1,28 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Oxam</string>
-    <string name="app_tagline">Your digital bodyguard against endless distractions.</string>
-    <string name="cd_oxam_logo">Oxam logo</string>
-    <string name="cd_settings">Open settings</string>
-    <string name="cd_back">Navigate back</string>
-    <string name="cd_google_logo">Google icon</string>
-    <string name="auth_headline">Take Back Your Focus.</string>
-    <string name="auth_subtitle">Your digital bodyguard against endless distractions.</string>
-    <string name="btn_continue_google">Continue with Google</string>
-    <string name="auth_privacy_note">Only used to verify your account. Oxam blocks distracting content locally on your device.</string>
-    <string name="auth_notice_available_soon">Google Sign-In integration will be available soon.</string>
-    <string name="btn_continue_to_permissions">Continue to Permissions Setup</string>
-    <string name="permissions_headline">Let Oxam Protect Your Focus.</string>
-    <string name="permissions_subtitle">Oxam needs a few permissions to identify and block distracting content while keeping useful content accessible.</string>
-    <string name="focus_headline">Take control of your time.</string>
-    <string name="focus_subtitle_off">Your digital bodyguard is ready.</string>
-    <string name="focus_subtitle_on">Oxam is protecting your attention.</string>
-    <string name="my_apps_headline">My Apps</string>
-    <string name="my_apps_subtitle">Choose which apps you want Oxam to protect.</string>
-    <string name="btn_add_apps">+ Add Apps</string>
-    <string name="btn_add_selected_apps">Add Selected Apps</string>
-    <string name="btn_logout">Return to Sign-In</string>
-    <string name="accessibility_service_description">Oxam scans active app tabs to block distracting Reels, Shorts, and Spotlight feeds while protecting active focus sessions from accidental bypass.</string>
-    <string name="device_admin_label">Oxam Anti-Uninstall Guard</string>
-    <string name="device_admin_description">Prevents uninstallation and tampering with Oxam while focus protection is active.</string>
-    <string name="device_admin_disable_warning">Protection is currently active. Turn off Protection inside Oxam before disabling Device Admin.</string>
+    <string name="app_tagline">Your Digital Bodyguard</string>
+    <string name="home_headline">Take control of your time.</string>
+    <string name="home_supporting">Your digital bodyguard is ready.</string>
+    <string name="auth_welcome_title">Take control of your time.</string>
+    <string name="auth_welcome_subtitle">Select distracting apps, commit to a focus session, and let Oxam guard your attention.</string>
+    <string name="auth_continue_google">Continue with Google</string>
+    <string name="auth_guest_continue">Continue without Account</string>
+    <string name="permissions_title">Permission Setup</string>
+    <string name="permissions_subtitle">Grant verified Android permissions so Oxam can actively enforce your focus sessions.</string>
+    <string name="my_apps_title">My Apps</string>
+    <string name="btn_enable">Enable</string>
+    <string name="btn_enabled">Granted</string>
+    <string name="btn_continue">Continue</string>
+    <string name="cd_oxam_logo">Oxam official logo</string>
+    <string name="accessibility_service_description">Monitors active foreground apps during an Oxam protection session to block access to applications you chose to restrict.</string>
+    <string name="device_admin_label">Oxam Strict Shield Admin</string>
+    <string name="device_admin_description">Optional hardened protection that warns or blocks disabling Device Admin while an active Strict Mode session is running.</string>
 </resources>

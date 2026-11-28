@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="firestore_database_id" translatable="false">ai-studio-android-oxam-eeb299b7-f32a-4eac-9f14-7ddd400f78c8</string>
+    <string name="default_web_client_id" translatable="false"></string>
 </resources>

@@ -1,83 +1,69 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.model.OxamUiState
-import com.example.model.ProtectionDurationConfig
-import com.example.session.ProtectionSessionState
-import com.example.ui.components.ClayButton
+import com.example.model.ServiceStatus
+import com.example.model.formatDurationLabel
+import com.example.session.RecoveryOption
+import com.example.session.RecoveryResult
+import com.example.session.SessionLifecycleState
 import com.example.ui.components.ClayCard
-import com.example.ui.components.ClayProtectionToggle
-import com.example.ui.components.OxamStatusPill
-import com.example.ui.components.formatSecondsToHhMmSs
-import com.example.ui.components.formatSecondsToMmSs
+import com.example.ui.components.OxamOfficialLogo
+import com.example.ui.components.OxamPrimaryButton
+import com.example.ui.components.OxamSecondaryButton
+import com.example.ui.components.OxamStatusBadge
+import com.example.ui.components.RealAppIcon
+import com.example.ui.components.formatCountdownSeconds
 import com.example.ui.haptics.LocalHapticFeedbackManager
 import com.example.ui.theme.MavlyCoolGray
 import com.example.ui.theme.MavlyDeepSlate
@@ -88,765 +74,545 @@ import com.example.ui.theme.MavlySignatureRed
 import com.example.ui.theme.MavlySignatureRedBorder
 import com.example.ui.theme.MavlySignatureRedTint
 import com.example.ui.theme.MavlySoftBorder
-import com.example.ui.theme.QuicksandFontFamily
+import com.example.viewmodel.OxamViewModel
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeDashboardScreen(
     uiState: OxamUiState,
-    onRefreshPermissions: () -> Unit,
-    onToggleProtection: () -> Unit,
-    onResetTimer: () -> Unit,
-    onSelectDurationMinutes: (Int) -> String? = { null },
-    onNavigateToMyApps: () -> Unit = {},
-    onNavigateToSettings: () -> Unit = {},
-    onOpenPermissionsSetup: () -> Unit = {},
-    onOpenAppInfoForRestrictedSettings: () -> Unit = {},
-    onRunRecoveryCheck: () -> Unit = {},
-    onConfirmEmergencyUnlock: () -> Unit = {},
-    onConfirmEndSessionViaPolicy: () -> Unit = {},
-    onDismissEmergencySheet: () -> Unit = {},
-    onRelockImmediately: () -> Unit = {},
-    onStartFocusMode: (Int) -> Unit = {}
+    viewModel: OxamViewModel,
+    onNavigateToPermissions: () -> Unit,
+    onOpenMyApps: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
-    val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalHapticFeedbackManager.current
-
     var showCustomDurationDialog by remember { mutableStateOf(false) }
-    var durationError by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(lifecycleOwner) {
-        onRefreshPermissions()
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                onRefreshPermissions()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
+    val session = uiState.activeSession
+    val isOngoing = session.isActiveOrOngoing
+    val isVerifiedActive = session.sessionStatus == SessionLifecycleState.ACTIVE &&
+        uiState.serviceState.serviceStatus == ServiceStatus.CONNECTED
+    val displayedStateLabel = when (session.sessionStatus) {
+        SessionLifecycleState.ACTIVE -> if (isVerifiedActive) "ACTIVE" else "DEGRADED"
+        else -> session.sessionStatus.name
     }
 
-    val isPreparing = uiState.sessionState == ProtectionSessionState.PREPARING
-    val isDegraded = uiState.sessionState == ProtectionSessionState.DEGRADED
-    val isRecovering = uiState.sessionState == ProtectionSessionState.RECOVERING
-    val isCompleted = uiState.sessionState == ProtectionSessionState.COMPLETED
-    val isSessionLocked = uiState.isProtectionActive || uiState.sessionSnapshot.isLiveSession
-    val isPresetSelected = uiState.selectedDurationMinutes in ProtectionDurationConfig.PRESET_MINUTES
-
-    val honestStateBadge = when {
-        uiState.isProtectionActive -> "ON"
-        isPreparing -> "PREPARING"
-        isRecovering -> "RECOVERING"
-        isDegraded -> "DEGRADED"
-        isCompleted -> "COMPLETED"
-        else -> "OFF"
-    }
-
-    val badgeAccent = when {
-        uiState.isProtectionActive || isDegraded || isRecovering || isPreparing -> MavlySignatureRed
-        isCompleted -> MavlyPianoBlack
-        else -> MavlyCoolGray
-    }
-
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(MavlyGhostWhite),
-        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+            .background(MavlyGhostWhite)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Minimal Header: Oxam Logo on Left, Minimal Settings Icon on Right
-        item {
+        // Header with Official Oxam Logo, Welcome Message & Minimal Settings Shortcut
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MavlyPureWhite,
+                    border = BorderStroke(1.dp, MavlySoftBorder),
+                    shadowElevation = 4.dp
+                ) {
+                    OxamOfficialLogo(
+                        size = 34.dp,
+                        modifier = Modifier.padding(7.dp)
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MavlyDeepSlate,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MavlyPureWhite,
+                border = BorderStroke(1.dp, MavlySoftBorder),
+                shadowElevation = 3.dp
+            ) {
+                IconButton(
+                    onClick = {
+                        haptics?.triggerClick()
+                        onOpenSettings()
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Open Settings",
+                        tint = MavlyDeepSlate
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = stringResource(R.string.home_headline),
+                style = MaterialTheme.typography.headlineLarge,
+                color = MavlyDeepSlate,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = stringResource(R.string.home_supporting),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MavlyCoolGray
+            )
+        }
+
+        // Session Completed Confirmation
+        if (uiState.completedSessionBanner != null) {
+            val completed = uiState.completedSessionBanner
+            ClayCard(
+                containerColor = MavlyPureWhite,
+                borderColor = MavlySoftBorder
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MavlySignatureRed
+                        )
+                        Column {
+                            Text(
+                                text = "Focus Session Completed",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MavlyDeepSlate
+                            )
+                            Text(
+                                text = "${completed.durationMinutes}m guarding ${completed.selectedPackagesCount} apps • Recorded in Activity",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MavlyCoolGray
+                            )
+                        }
+                    }
+                    IconButton(onClick = { viewModel.dismissCompletedBanner() }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = MavlyCoolGray)
+                    }
+                }
+            }
+        }
+
+        // Activation Failure / Degraded Service Banner
+        if (!uiState.activationFailureMessage.isNullOrBlank() || session.sessionStatus == SessionLifecycleState.DEGRADED) {
+            val failureText = uiState.activationFailureMessage ?: session.failureReason
+                ?: "Protection service is unavailable."
+            val remediationText = uiState.activationRemediation
+                ?: "Verify Accessibility Service is enabled and running."
+
+            ClayCard(
+                containerColor = MavlySignatureRedTint,
+                borderColor = MavlySignatureRedBorder
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = MavlySignatureRed,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (session.sessionStatus == SessionLifecycleState.DEGRADED) {
+                                "Protection Degraded"
+                            } else {
+                                "Protection Not Activated"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MavlyDeepSlate
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "$failureText $remediationText",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MavlyCoolGray
+                        )
+                    }
+                    if (uiState.activationFailureMessage != null) {
+                        IconButton(onClick = { viewModel.dismissActivationFailure() }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = MavlyCoolGray)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                if (uiState.activationNeedsRestrictedSettings) {
+                    OxamSecondaryButton(
+                        text = "Open App Info (Restricted Settings)",
+                        onClick = { viewModel.openRestrictedSettings() }
+                    )
+                } else if (uiState.activationNeedsAccessibility || session.sessionStatus == SessionLifecycleState.DEGRADED) {
+                    OxamSecondaryButton(
+                        text = "Open Permission Setup",
+                        onClick = onNavigateToPermissions
+                    )
+                } else {
+                    OxamSecondaryButton(
+                        text = "Select Apps in My Apps",
+                        onClick = onOpenMyApps
+                    )
+                }
+            }
+        }
+
+        // Primary Protection Status & Timer Card
+        ClayCard(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 30.dp,
+            elevation = 8.dp
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                OxamStatusBadge(
+                    text = if (isOngoing) "PROTECTION ON • $displayedStateLabel" else "PROTECTION OFF • $displayedStateLabel",
+                    isAccent = isVerifiedActive || session.sessionStatus == SessionLifecycleState.DEGRADED
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MavlyGhostWhite,
+                    border = BorderStroke(1.dp, MavlySoftBorder)
                 ) {
-                    ClayCard(
-                        modifier = Modifier.size(44.dp),
-                        cornerRadius = 15.dp
-                    ) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
+                    Icon(
+                        imageVector = if (session.strictModeEnabled || uiState.strictModePreferred) {
+                            Icons.Rounded.Lock
+                        } else {
+                            Icons.Rounded.Shield
+                        },
+                        contentDescription = null,
+                        tint = if (isVerifiedActive) MavlySignatureRed else MavlyDeepSlate,
+                        modifier = Modifier
+                            .padding(10.dp)
+                            .size(22.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            val displaySeconds = if (isOngoing) {
+                uiState.protectionRemainingSeconds
+            } else {
+                uiState.durationConfig.selectedMinutes * 60L
+            }
+            Text(
+                text = formatCountdownSeconds(displaySeconds),
+                style = MaterialTheme.typography.displayLarge,
+                color = MavlyDeepSlate,
+                fontWeight = FontWeight.Bold
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = "Duration: ${formatDurationLabel(uiState.durationConfig.selectedMinutes)} • " +
+                    "${uiState.selectedAppsCount} app${if (uiState.selectedAppsCount == 1) "" else "s"} selected • " +
+                    "Engine: ${uiState.serviceState.serviceStatus.label}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MavlyCoolGray
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            if (!isOngoing) {
+                Text(
+                    text = "DURATION PRESETS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MavlyCoolGray
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    uiState.durationConfig.presets.forEach { preset ->
+                        val isSelected = !uiState.durationConfig.isCustomDuration &&
+                            preset == uiState.durationConfig.selectedMinutes
+                        Surface(
+                            modifier = Modifier.clickable {
+                                haptics?.triggerStepTick()
+                                viewModel.selectPresetDuration(preset)
+                            },
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isSelected) MavlyPianoBlack else MavlyGhostWhite,
+                            border = BorderStroke(1.dp, if (isSelected) MavlyPianoBlack else MavlySoftBorder)
                         ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.oxam),
-                                contentDescription = stringResource(id = R.string.cd_oxam_logo),
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.size(29.dp)
+                            Text(
+                                text = when (preset) {
+                                    15 -> "15m"
+                                    30 -> "30m"
+                                    60 -> "1h"
+                                    120 -> "2h"
+                                    240 -> "4h"
+                                    else -> "${preset}m"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (isSelected) MavlyPureWhite else MavlyDeepSlate,
+                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp)
                             )
                         }
                     }
+
+                    Surface(
+                        modifier = Modifier.clickable {
+                            haptics?.triggerClick()
+                            viewModel.clearCustomDurationError()
+                            showCustomDurationDialog = true
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (uiState.durationConfig.isCustomDuration) MavlyPianoBlack else MavlyGhostWhite,
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.durationConfig.isCustomDuration) MavlyPianoBlack else MavlySoftBorder
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = if (uiState.durationConfig.isCustomDuration) MavlyPureWhite else MavlyDeepSlate,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (uiState.durationConfig.isCustomDuration) {
+                                    formatDurationLabel(uiState.durationConfig.selectedMinutes)
+                                } else {
+                                    "Custom"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (uiState.durationConfig.isCustomDuration) MavlyPureWhite else MavlyDeepSlate
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+
+            // Strict Mode Switch
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = MavlyGhostWhite,
+                border = BorderStroke(1.dp, MavlySoftBorder)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Strict Mode",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MavlyDeepSlate
+                        )
+                        Text(
+                            text = "Requires recovery cooldown or commitment phrase to end early.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MavlyCoolGray
+                        )
+                    }
+                    Switch(
+                        checked = if (isOngoing) session.strictModeEnabled else uiState.strictModePreferred,
+                        onCheckedChange = {
+                            haptics?.triggerToggle(it)
+                            viewModel.toggleStrictModePreferred(it)
+                        },
+                        enabled = !isOngoing,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = MavlyPureWhite,
+                            checkedTrackColor = MavlySignatureRed
+                        )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            OxamPrimaryButton(
+                text = when {
+                    session.sessionStatus == SessionLifecycleState.PREPARING -> "Verifying Engine..."
+                    isOngoing && session.strictModeEnabled && session.sessionStatus != SessionLifecycleState.DEGRADED ->
+                        "Request Early Unlock"
+                    isOngoing -> "End Protection"
+                    else -> "Activate Protection"
+                },
+                onClick = {
+                    if (isOngoing) {
+                        viewModel.stopProtection()
+                    } else {
+                        viewModel.activateProtection()
+                    }
+                },
+                enabled = session.sessionStatus != SessionLifecycleState.PREPARING,
+                icon = if (isOngoing) Icons.Rounded.Stop else Icons.Rounded.PlayArrow
+            )
+        }
+
+        // Protected Apps Preview Card (no second Add Apps CTA on Home!)
+        ClayCard(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
                     Text(
-                        text = stringResource(id = R.string.app_name),
-                        style = MaterialTheme.typography.titleLarge,
+                        text = "PROTECTED APPS (${uiState.selectedAppsCount} SELECTED)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MavlyCoolGray
+                    )
+                    Text(
+                        text = if (isVerifiedActive) {
+                            "${uiState.activelyProtectedCount} actively guarded"
+                        } else {
+                            "Apps ready for next session"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
                         color = MavlyDeepSlate
                     )
                 }
 
-                ClayCard(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("settings_nav_button"),
-                    cornerRadius = 16.dp,
-                    onClick = {
-                        haptics.triggerClick()
-                        onNavigateToSettings()
-                    }
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
+                TextButton(onClick = onOpenMyApps) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        Text("My Apps", color = MavlyDeepSlate, fontWeight = FontWeight.Bold)
                         Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = stringResource(id = R.string.cd_settings),
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = "Open My Apps",
                             tint = MavlyDeepSlate,
-                            modifier = Modifier.size(22.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
             }
-        }
 
-        // Hero Headline & Bodyguard Status Subtitle
-        item {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = stringResource(id = R.string.focus_headline),
-                    style = MaterialTheme.typography.displayMedium,
-                    color = MavlyDeepSlate
-                )
-                Text(
-                    text = when {
-                        uiState.isProtectionActive -> stringResource(id = R.string.focus_subtitle_on)
-                        isPreparing -> "Connecting protection service..."
-                        isDegraded || isRecovering -> "Protection interrupted — action required."
-                        isCompleted -> "Protection session completed."
-                        else -> stringResource(id = R.string.focus_subtitle_off)
-                    },
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (uiState.isProtectionActive || isDegraded || isRecovering) {
-                        MavlySignatureRed
-                    } else {
-                        MavlyCoolGray
-                    },
-                    fontWeight = if (uiState.isProtectionActive || isDegraded) {
-                        FontWeight.SemiBold
-                    } else {
-                        FontWeight.Normal
-                    },
-                    modifier = Modifier.testTag("focus_state_subtitle")
-                )
-            }
-        }
+            Spacer(modifier = Modifier.height(8.dp))
 
-        // Inline Warning Banner for permissions / degraded state / validation
-        item {
-            AnimatedVisibility(visible = !uiState.protectionFeedbackMessage.isNullOrBlank()) {
-                ClayCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("protection_permission_warning"),
-                    cornerRadius = 24.dp,
-                    containerColor = MavlySignatureRedTint,
-                    borderColor = MavlySignatureRedBorder,
-                    shadowColor = MavlySignatureRed.copy(alpha = 0.08f)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+            val previewApps = uiState.protectedApps.filter { it.selectedStatus }.take(4)
+            if (previewApps.isEmpty()) {
+                Text(
+                    text = "No apps selected yet. Open My Apps to choose installed applications.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MavlyCoolGray
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    previewApps.forEach { app ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
-                                contentDescription = null,
-                                tint = MavlySignatureRed,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = uiState.protectionFeedbackMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MavlyDeepSlate,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(
-                                onClick = {
-                                    haptics.triggerClick()
-                                    when {
-                                        isDegraded || isRecovering -> onRunRecoveryCheck()
-                                        uiState.activeShieldCount == 0 -> onNavigateToMyApps()
-                                        else -> onOpenPermissionsSetup()
-                                    }
-                                }
-                            ) {
+                            RealAppIcon(packageName = app.packageName, appName = app.appName, size = 38.dp)
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = when {
-                                        isDegraded || isRecovering -> "Recover"
-                                        uiState.activeShieldCount == 0 -> "Apps"
-                                        else -> "Fix"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MavlySignatureRed,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                        if (uiState.permissionSnapshot?.restrictedSettingsSuspected == true) {
-                            TextButton(
-                                onClick = onOpenAppInfoForRestrictedSettings,
-                                modifier = Modifier.testTag("dashboard_open_app_info_button")
-                            ) {
-                                Text(
-                                    text = "Open App Info → Allow restricted settings",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MavlySignatureRed,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Temporary Unlock Active Banner
-        if (uiState.temporaryUnlockActive && uiState.temporaryUnlockSecondsLeft > 0) {
-            item {
-                ClayCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("temp_unlock_active_banner"),
-                    cornerRadius = 24.dp,
-                    borderColor = MavlySignatureRedBorder
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Temporary Unlock Active",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MavlySignatureRed,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Auto-relocks in ${formatSecondsToMmSs(uiState.temporaryUnlockSecondsLeft)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MavlyCoolGray
-                            )
-                        }
-                        TextButton(
-                            onClick = {
-                                haptics.triggerClick()
-                                onRelockImmediately()
-                            },
-                            modifier = Modifier.testTag("relock_now_button")
-                        ) {
-                            Text(
-                                text = "Relock Now",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MavlyPianoBlack,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Focus Mode Strict Lock Banner
-        if (uiState.isOverrideLocked) {
-            item {
-                ClayCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("focus_mode_lock_banner"),
-                    cornerRadius = 24.dp,
-                    borderColor = MavlySignatureRedBorder
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = null,
-                                tint = MavlySignatureRed,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Strict Focus Lock Active",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MavlyDeepSlate,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = formatSecondsToHhMmSs(uiState.focusModeSecondsRemaining),
-                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                                color = MavlySignatureRed,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { uiState.focusModeProgressFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(CircleShape),
-                            color = MavlySignatureRed,
-                            trackColor = MavlyGhostWhite
-                        )
-                        Text(
-                            text = "Overrides are locked until this Focus Lock timer finishes.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MavlyCoolGray
-                        )
-                    }
-                }
-            }
-        }
-
-        // Protection Card: Honest Status, Countdown Timer, Selected Duration, Protected Apps Count & Toggle
-        item {
-            ClayCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("protection_timer_card"),
-                cornerRadius = 32.dp,
-                borderColor = if (uiState.isProtectionActive || isDegraded) MavlySignatureRedBorder else MavlySoftBorder
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 22.dp, vertical = 24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OxamStatusPill(
-                            label = honestStateBadge,
-                            accentColor = badgeAccent,
-                            showDot = uiState.isProtectionActive || isDegraded || isRecovering || isPreparing,
-                            modifier = Modifier.testTag("protection_status_badge")
-                        )
-
-                        Surface(
-                            shape = CircleShape,
-                            color = MavlyGhostWhite,
-                            border = BorderStroke(1.dp, MavlySoftBorder),
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable {
-                                    haptics.triggerClick()
-                                    onNavigateToMyApps()
-                                }
-                                .testTag("home_protected_apps_chip")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Apps,
-                                    contentDescription = null,
-                                    tint = if (uiState.activeShieldCount > 0) MavlyPianoBlack else MavlySignatureRed,
-                                    modifier = Modifier.size(14.dp)
+                                    text = app.appName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MavlyDeepSlate
                                 )
                                 Text(
-                                    text = "${uiState.activeShieldCount} protected",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (uiState.activeShieldCount > 0) MavlyDeepSlate else MavlySignatureRed,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = MavlyCoolGray,
-                                    modifier = Modifier.size(14.dp)
+                                    text = app.category,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MavlyCoolGray
                                 )
                             }
-                        }
-                    }
-
-                    Text(
-                        text = formatSecondsToHhMmSs(uiState.displayCountdownSeconds),
-                        style = MaterialTheme.typography.displayLarge.copy(
-                            fontFamily = QuicksandFontFamily,
-                            fontSize = 50.sp,
-                            lineHeight = 56.sp,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = if (uiState.isProtectionActive) MavlyDeepSlate else MavlyCoolGray,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.testTag("protection_countdown_timer")
-                    )
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Duration: ${ProtectionDurationConfig.formatDurationLabel(uiState.selectedDurationMinutes)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MavlyDeepSlate,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.testTag("selected_duration_label")
-                        )
-                        if (uiState.elapsedProtectionSeconds > 0) {
-                            Text(
-                                text = "• Elapsed ${formatSecondsToHhMmSs(uiState.elapsedProtectionSeconds)}",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                color = MavlyCoolGray,
-                                modifier = Modifier.testTag("protection_elapsed_timer")
-                            )
-                        }
-                    }
-
-                    ClayProtectionToggle(
-                        isActive = uiState.isProtectionActive,
-                        onToggle = {
-                            haptics.triggerToggle()
-                            onToggleProtection()
-                        },
-                        modifier = Modifier.testTag("protection_toggle_button")
-                    )
-
-                    if (!uiState.isProtectionActive &&
-                        !uiState.sessionSnapshot.isLiveSession &&
-                        (uiState.elapsedProtectionSeconds > 0 || isCompleted)
-                    ) {
-                        TextButton(
-                            onClick = {
-                                haptics.triggerStepTick()
-                                onResetTimer()
-                            },
-                            modifier = Modifier.testTag("reset_timer_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                tint = MavlyCoolGray,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Reset Session Timer",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MavlyCoolGray
+                            OxamStatusBadge(
+                                text = app.protectionStatus.badgeText,
+                                isAccent = app.protectionStatus.name == "ACTIVE_PROTECTED"
                             )
                         }
                     }
                 }
             }
-        }
-
-        // Timer Duration Selector: 15m, 30m, 1h, 2h, 4h + Custom Modal
-        item {
-            ClayCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("duration_selector_card"),
-                cornerRadius = 28.dp
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Timer,
-                                contentDescription = null,
-                                tint = MavlyPianoBlack,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Protection Duration",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MavlyDeepSlate
-                            )
-                        }
-                        if (isSessionLocked) {
-                            Text(
-                                text = "Locked while active",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MavlySignatureRed
-                            )
-                        }
-                    }
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ProtectionDurationConfig.PRESET_MINUTES.forEach { minutes ->
-                            val selected = uiState.selectedDurationMinutes == minutes
-                            val label = when (minutes) {
-                                15 -> "15m"
-                                30 -> "30m"
-                                60 -> "1h"
-                                120 -> "2h"
-                                240 -> "4h"
-                                else -> "${minutes}m"
-                            }
-                            DurationOptionChip(
-                                label = label,
-                                selected = selected,
-                                enabled = !isSessionLocked,
-                                onClick = {
-                                    haptics.triggerStepTick()
-                                    durationError = onSelectDurationMinutes(minutes)
-                                },
-                                modifier = Modifier.testTag("duration_chip_$minutes")
-                            )
-                        }
-
-                        val customLabel = if (!isPresetSelected) {
-                            "Custom (${ProtectionDurationConfig.formatDurationLabel(uiState.selectedDurationMinutes)})"
-                        } else {
-                            "Custom"
-                        }
-                        DurationOptionChip(
-                            label = customLabel,
-                            selected = !isPresetSelected,
-                            enabled = !isSessionLocked,
-                            onClick = {
-                                haptics.triggerClick()
-                                showCustomDurationDialog = true
-                            },
-                            modifier = Modifier.testTag("duration_chip_custom")
-                        )
-                    }
-
-                    if (!durationError.isNullOrBlank()) {
-                        Text(
-                            text = durationError.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MavlySignatureRed
-                        )
-                    }
-                }
-            }
-        }
-
-        // Strict Focus Lock Quick Action Card
-        if (!uiState.isOverrideLocked) {
-            item {
-                ClayCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("focus_mode_card"),
-                    cornerRadius = 26.dp
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = "Unbreakable Focus Lock",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MavlyDeepSlate,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Lock overrides until the ${ProtectionDurationConfig.formatDurationLabel(uiState.selectedDurationMinutes)} timer ends.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MavlyCoolGray
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = MavlyPianoBlack,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable(enabled = uiState.activeShieldCount > 0) {
-                                    haptics.triggerClick()
-                                    onStartFocusMode(uiState.selectedDurationMinutes.coerceIn(5, 240))
-                                }
-                                .testTag("start_focus_mode_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Lock,
-                                    contentDescription = null,
-                                    tint = MavlyPureWhite,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "Lock",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MavlyPureWhite,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 
     if (showCustomDurationDialog) {
         CustomDurationDialog(
-            initialMinutes = uiState.selectedDurationMinutes,
-            onDismiss = { showCustomDurationDialog = false },
-            onConfirm = { totalMinutes ->
-                val err = onSelectDurationMinutes(totalMinutes)
-                if (err == null) {
-                    durationError = null
+            initialHours = uiState.durationConfig.customHours,
+            initialMinutes = uiState.durationConfig.customMinutes,
+            validationError = uiState.durationConfig.customValidationError,
+            onApply = { hrs, mins ->
+                if (viewModel.applyCustomDuration(hrs, mins)) {
                     showCustomDurationDialog = false
-                } else {
-                    durationError = err
                 }
+            },
+            onDismiss = {
+                viewModel.clearCustomDurationError()
+                showCustomDurationDialog = false
             }
         )
     }
 
-    if (uiState.showEmergencySheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = onDismissEmergencySheet,
-            sheetState = sheetState,
-            containerColor = MavlyGhostWhite,
-            contentColor = MavlyDeepSlate,
-            dragHandle = null
-        ) {
-            EmergencyUnlockPolicySheet(
-                uiState = uiState,
-                onConfirmTempUnlock = onConfirmEmergencyUnlock,
-                onConfirmEndSession = onConfirmEndSessionViaPolicy,
-                onDismiss = onDismissEmergencySheet
-            )
-        }
-    }
-}
-
-@Composable
-private fun DurationOptionChip(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = when {
-            selected -> MavlyPianoBlack
-            else -> MavlyGhostWhite
-        },
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (selected) MavlyPianoBlack else MavlySoftBorder
+    if (uiState.selectedRecoveryOption != null) {
+        StrictLockRecoveryDialog(
+            uiState = uiState,
+            onSelectOption = { viewModel.selectRecoveryOption(it) },
+            onStartCooldown = { viewModel.startRecoveryCooldown() },
+            onCompleteCooldown = { viewModel.completeRecoveryCooldown() },
+            onSubmitChallenge = { viewModel.submitRecoveryChallenge(it) },
+            onSubmitEmergency = { viewModel.submitEmergencyCode(it) },
+            onDismiss = { viewModel.selectRecoveryOption(null) }
         )
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(MavlySignatureRed)
-                )
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = when {
-                    selected -> MavlyPureWhite
-                    enabled -> MavlyDeepSlate
-                    else -> MavlyCoolGray
-                },
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-            )
-        }
     }
 }
 
 @Composable
 private fun CustomDurationDialog(
+    initialHours: Int,
     initialMinutes: Int,
-    onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit
+    validationError: String?,
+    onApply: (String, String) -> Unit,
+    onDismiss: () -> Unit
 ) {
-    val defaultHours = (initialMinutes / 60).coerceAtLeast(0)
-    val defaultMins = (initialMinutes % 60).coerceAtLeast(0)
+    var hoursText by remember { mutableStateOf(initialHours.toString()) }
+    var minutesText by remember { mutableStateOf(initialMinutes.toString()) }
 
-    var hoursText by remember { mutableStateOf(if (defaultHours > 0) defaultHours.toString() else "0") }
-    var minsText by remember { mutableStateOf(defaultMins.toString()) }
-    var validationError by remember { mutableStateOf<String?>(null) }
+    val hVal = hoursText.trim().toIntOrNull() ?: 0
+    val mVal = minutesText.trim().toIntOrNull() ?: 0
+    val previewLabel = if (hVal >= 0 && mVal in 0..59 && (hVal * 60 + mVal) > 0) {
+        "Session length: ${formatDurationLabel(hVal * 60 + mVal)}"
+    } else {
+        "Enter hours (0-24) and minutes (0-59)"
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MavlyPureWhite,
-        titleContentColor = MavlyDeepSlate,
-        textContentColor = MavlyCoolGray,
         title = {
             Text(
                 text = "Custom Duration",
@@ -855,231 +621,187 @@ private fun CustomDurationDialog(
             )
         },
         text = {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Set any focus duration from 1 minute up to 12 hours.",
+                    text = previewLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = MavlyCoolGray
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = hoursText,
-                        onValueChange = {
-                            hoursText = it.filter { ch -> ch.isDigit() }.take(2)
-                            validationError = null
-                        },
+                        onValueChange = { hoursText = it.filter { ch -> ch.isDigit() || ch == '-' }.take(3) },
                         label = { Text("Hours") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MavlyPianoBlack,
-                            unfocusedBorderColor = MavlySoftBorder
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("custom_hours_input")
+                        modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
-                        value = minsText,
-                        onValueChange = {
-                            minsText = it.filter { ch -> ch.isDigit() }.take(3)
-                            validationError = null
-                        },
+                        value = minutesText,
+                        onValueChange = { minutesText = it.filter { ch -> ch.isDigit() || ch == '-' }.take(3) },
                         label = { Text("Minutes") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MavlyPianoBlack,
-                            unfocusedBorderColor = MavlySoftBorder
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("custom_minutes_input")
+                        modifier = Modifier.weight(1f)
                     )
                 }
                 if (!validationError.isNullOrBlank()) {
                     Text(
-                        text = validationError.orEmpty(),
+                        text = validationError,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MavlySignatureRed,
-                        modifier = Modifier.testTag("custom_duration_error")
+                        color = MavlySignatureRed
                     )
                 }
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = {
-                    val h = hoursText.toIntOrNull()
-                    val m = minsText.toIntOrNull()
-                    if (h == null || m == null || h < 0 || m < 0) {
-                        validationError = "Enter valid non-negative numbers."
-                        return@TextButton
-                    }
-                    val total = h * 60 + m
-                    when {
-                        total < ProtectionDurationConfig.MIN_CUSTOM_MINUTES -> {
-                            validationError = "Duration must be at least 1 minute."
-                        }
-                        total > ProtectionDurationConfig.MAX_CUSTOM_MINUTES -> {
-                            validationError = "Maximum allowed duration is 12 hours (720 min)."
-                        }
-                        else -> onConfirm(total)
-                    }
-                },
-                modifier = Modifier.testTag("custom_duration_confirm_button")
-            ) {
-                Text(
-                    text = "Apply",
-                    color = MavlyPianoBlack,
-                    fontWeight = FontWeight.Bold
-                )
-            }
+            OxamPrimaryButton(
+                text = "Apply Duration",
+                onClick = { onApply(hoursText, minutesText) }
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = MavlyCoolGray)
-            }
+            OxamSecondaryButton(
+                text = "Cancel",
+                onClick = onDismiss
+            )
         }
     )
 }
 
 @Composable
-private fun EmergencyUnlockPolicySheet(
+private fun StrictLockRecoveryDialog(
     uiState: OxamUiState,
-    onConfirmTempUnlock: () -> Unit,
-    onConfirmEndSession: () -> Unit,
+    onSelectOption: (RecoveryOption) -> Unit,
+    onStartCooldown: () -> Unit,
+    onCompleteCooldown: () -> Unit,
+    onSubmitChallenge: (String) -> Unit,
+    onSubmitEmergency: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val haptics = LocalHapticFeedbackManager.current
-    val readyToConfirm = uiState.emergencyCooldownSeconds <= 0
+    var typedInput by remember { mutableStateOf("") }
+    val selected = uiState.selectedRecoveryOption ?: RecoveryOption.WAIT_COOLDOWN
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(24.dp)
-            .testTag("emergency_policy_sheet"),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(MavlySignatureRedTint)
-                    .border(1.dp, MavlySignatureRedBorder, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.LockOpen,
-                    contentDescription = null,
-                    tint = MavlySignatureRed,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Column {
-                Text(
-                    text = "Pause or End Protection",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MavlyDeepSlate
-                )
-                Text(
-                    text = "Emergency unlocks left today: ${uiState.unlocksRemaining} of ${uiState.dailyUnlockQuota}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MavlyCoolGray
-                )
-            }
-        }
-
-        ClayCard(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = 22.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = if (readyToConfirm) {
-                        "Cooldown complete. Choose whether to pause for 5 minutes or end the active session."
-                    } else {
-                        "Intentional cooldown: ${uiState.emergencyCooldownSeconds}s before unlocking"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MavlyDeepSlate
-                )
-                HorizontalDivider(color = MavlySoftBorder)
-                Text(
-                    text = "Using an emergency override counts toward your daily allowance unless you keep protection running.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MavlyCoolGray
-                )
-            }
-        }
-
-        ClayButton(
-            onClick = {
-                haptics.triggerClick()
-                onConfirmTempUnlock()
-            },
-            enabled = readyToConfirm,
-            isPrimary = true,
-            modifier = Modifier.testTag("confirm_emergency_unlock_button")
-        ) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MavlyPureWhite,
+        title = {
             Text(
-                text = if (readyToConfirm) {
-                    "5-Min Temporary Unlock"
-                } else {
-                    "Wait ${uiState.emergencyCooldownSeconds}s..."
-                },
-                style = MaterialTheme.typography.labelLarge,
-                color = if (readyToConfirm) MavlyPureWhite else MavlyCoolGray,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        ClayButton(
-            onClick = {
-                haptics.triggerAlert()
-                onConfirmEndSession()
-            },
-            enabled = readyToConfirm,
-            isPrimary = false,
-            modifier = Modifier.testTag("confirm_end_session_button")
-        ) {
-            Text(
-                text = "End Protection Session",
-                style = MaterialTheme.typography.labelLarge,
-                color = if (readyToConfirm) MavlySignatureRed else MavlyCoolGray,
-                fontWeight = FontWeight.Bold
-            )
-        }
-
-        TextButton(
-            onClick = onDismiss,
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .testTag("dismiss_emergency_sheet_button")
-        ) {
-            Text(
-                text = "Keep Protection Active",
-                style = MaterialTheme.typography.labelLarge,
+                text = "Strict Mode Recovery",
+                style = MaterialTheme.typography.titleLarge,
                 color = MavlyDeepSlate
             )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Choose how to end your Strict Mode session intentionally:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MavlyCoolGray
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RecoveryOption.entries.forEach { option ->
+                        val active = option == selected
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onSelectOption(option) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) MavlyPianoBlack else MavlyGhostWhite,
+                            border = BorderStroke(1.dp, if (active) MavlyPianoBlack else MavlySoftBorder)
+                        ) {
+                            Text(
+                                text = when (option) {
+                                    RecoveryOption.WAIT_COOLDOWN -> "Wait"
+                                    RecoveryOption.TYPED_COMMITMENT -> "Commit"
+                                    RecoveryOption.EMERGENCY_CODE -> "Code"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (active) MavlyPureWhite else MavlyDeepSlate,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                when (selected) {
+                    RecoveryOption.WAIT_COOLDOWN -> {
+                        Text(selected.description, style = MaterialTheme.typography.bodySmall, color = MavlyDeepSlate)
+                        if (uiState.recoveryCooldownRemainingSeconds > 0L) {
+                            Text(
+                                text = "Cooldown remaining: ${uiState.recoveryCooldownRemainingSeconds}s",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MavlySignatureRed
+                            )
+                        }
+                    }
+                    RecoveryOption.TYPED_COMMITMENT -> {
+                        Text(
+                            text = "Type exactly: \"${uiState.recoveryChallengePrompt}\"",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MavlyDeepSlate
+                        )
+                        OutlinedTextField(
+                            value = typedInput,
+                            onValueChange = { typedInput = it },
+                            singleLine = true,
+                            placeholder = { Text("Enter commitment phrase") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    RecoveryOption.EMERGENCY_CODE -> {
+                        Text(
+                            text = "Enter emergency code (OXAM-UNLOCK):",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MavlyDeepSlate
+                        )
+                        OutlinedTextField(
+                            value = typedInput,
+                            onValueChange = { typedInput = it },
+                            singleLine = true,
+                            placeholder = { Text("OXAM-UNLOCK") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                val rejected = uiState.lastRecoveryResult as? RecoveryResult.Rejected
+                if (rejected != null) {
+                    Text(
+                        text = rejected.reason,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MavlySignatureRed
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            OxamPrimaryButton(
+                text = when {
+                    selected == RecoveryOption.WAIT_COOLDOWN && uiState.activeSession.cooldownUntilMillis == null -> "Start 45s Cooldown"
+                    selected == RecoveryOption.WAIT_COOLDOWN -> "Unlock Now"
+                    else -> "Confirm Unlock"
+                },
+                onClick = {
+                    when (selected) {
+                        RecoveryOption.WAIT_COOLDOWN -> {
+                            if (uiState.activeSession.cooldownUntilMillis == null) {
+                                onStartCooldown()
+                            } else {
+                                onCompleteCooldown()
+                            }
+                        }
+                        RecoveryOption.TYPED_COMMITMENT -> onSubmitChallenge(typedInput)
+                        RecoveryOption.EMERGENCY_CODE -> onSubmitEmergency(typedInput)
+                    }
+                }
+            )
+        },
+        dismissButton = {
+            OxamSecondaryButton(
+                text = "Stay Protected",
+                onClick = onDismiss
+            )
         }
-    }
+    )
 }

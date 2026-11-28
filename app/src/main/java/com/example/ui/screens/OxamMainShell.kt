@@ -1,78 +1,87 @@
 package com.example.ui.screens
 
-import android.annotation.SuppressLint
-import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.VerticalDivider
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.model.InstalledAppCandidate
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.OxamMainTab
 import com.example.model.OxamUiState
-import com.example.ui.components.OxamBottomNavBar
-import com.example.ui.components.OxamNavigationRail
 import com.example.ui.haptics.LocalHapticFeedbackManager
+import com.example.ui.haptics.LocalReducedMotion
+import com.example.ui.theme.MavlyCoolGray
+import com.example.ui.theme.MavlyDeepSlate
 import com.example.ui.theme.MavlyGhostWhite
+import com.example.ui.theme.MavlyPianoBlack
+import com.example.ui.theme.MavlyPureWhite
+import com.example.ui.theme.MavlySignatureRed
 import com.example.ui.theme.MavlySoftBorder
+import com.example.viewmodel.OxamViewModel
 
-@SuppressLint("UnusedBoxWithConstraintsScope")
 @Composable
 fun OxamMainShell(
     uiState: OxamUiState,
-    initialTab: OxamMainTab = OxamMainTab.HOME,
-    onRefreshPermissions: () -> Unit,
-    onToggleProtection: () -> Unit,
-    onResetTimer: () -> Unit,
-    onSelectDurationMinutes: (Int) -> String?,
-    onOpenPermissionsSetup: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
-    onOpenUsageAccessSettings: () -> Unit,
-    onOpenBatteryOptimizationSettings: () -> Unit,
-    onOpenAppInfoForRestrictedSettings: () -> Unit,
-    onOpenOemBackgroundSettings: () -> Unit,
-    buildDeviceAdminIntent: () -> Intent,
-    onRunRecoveryCheck: () -> Unit,
-    onConfirmEmergencyUnlock: () -> Unit,
-    onConfirmEndSessionViaPolicy: () -> Unit,
-    onDismissEmergencySheet: () -> Unit,
-    onRelockImmediately: () -> Unit,
-    onStartFocusMode: (Int) -> Unit,
-    onLoadInstalledApps: () -> Unit,
-    onAddSelectedInstalledApps: (List<InstalledAppCandidate>) -> Unit,
-    onToggleAppBlock: (String) -> Unit,
-    onRemoveProtectedApp: (String) -> Unit,
-    onClearMyAppsFeedback: () -> Unit,
-    onSetLimitAlertsEnabled: (Boolean) -> Unit,
-    onSetStrictLockActive: (Boolean) -> Unit,
-    onRequestEmergencyUnlock: () -> Unit,
-    onSignOut: () -> Unit
+    viewModel: OxamViewModel,
+    onNavigateToPermissions: () -> Unit,
+    onLaunchDeviceAdmin: () -> Unit
 ) {
-    val haptics = LocalHapticFeedbackManager.current
-    var selectedTab by rememberSaveable { mutableStateOf(initialTab) }
+    var selectedTab by rememberSaveable { mutableStateOf(OxamMainTab.HOME) }
     var showInstalledAppsPicker by rememberSaveable { mutableStateOf(false) }
 
-    // Sub-screen back navigation first, then return non-Home tabs cleanly to Home
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     BackHandler(enabled = showInstalledAppsPicker || selectedTab != OxamMainTab.HOME) {
         if (showInstalledAppsPicker) {
             showInstalledAppsPicker = false
+            viewModel.clearDiscoverySelection()
         } else if (selectedTab != OxamMainTab.HOME) {
             selectedTab = OxamMainTab.HOME
         }
@@ -80,229 +89,152 @@ fun OxamMainShell(
 
     if (showInstalledAppsPicker) {
         InstalledAppsScreen(
-            discoveryState = uiState.appDiscoveryState,
-            onLoadInstalledApps = onLoadInstalledApps,
-            onConfirmSelection = { candidates ->
-                onAddSelectedInstalledApps(candidates)
-                showInstalledAppsPicker = false
+            uiState = uiState,
+            onRefreshApps = { viewModel.loadInstalledApps() },
+            onTogglePackage = { viewModel.toggleDiscoveryPackage(it) },
+            onClearSelection = { viewModel.clearDiscoverySelection() },
+            onConfirmAdd = {
+                if (viewModel.confirmAddSelectedApps()) {
+                    showInstalledAppsPicker = false
+                }
             },
-            onNavigateBack = {
+            onBack = {
+                viewModel.clearDiscoverySelection()
                 showInstalledAppsPicker = false
             }
         )
         return
     }
 
-    val selectTab: (OxamMainTab) -> Unit = { tab ->
-        if (selectedTab != tab) {
-            haptics.triggerStepTick()
-            selectedTab = tab
-        }
-    }
-
-    BoxWithConstraints(
+    Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .background(MavlyGhostWhite)
-            .testTag("oxam_main_shell")
-    ) {
-        val useNavigationRail = maxWidth >= 600.dp
-
-        if (useNavigationRail) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-            ) {
-                OxamNavigationRail(
-                    selectedTab = selectedTab,
-                    onSelectTab = selectTab
-                )
-                VerticalDivider(color = MavlySoftBorder, thickness = 1.dp)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .widthIn(max = 640.dp)
-                            .fillMaxWidth()
-                    ) {
-                        MainTabContent(
-                            selectedTab = selectedTab,
-                            uiState = uiState,
-                            onSelectTab = selectTab,
-                            onOpenAddApps = { showInstalledAppsPicker = true },
-                            onRefreshPermissions = onRefreshPermissions,
-                            onToggleProtection = onToggleProtection,
-                            onResetTimer = onResetTimer,
-                            onSelectDurationMinutes = onSelectDurationMinutes,
-                            onOpenPermissionsSetup = onOpenPermissionsSetup,
-                            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                            onOpenUsageAccessSettings = onOpenUsageAccessSettings,
-                            onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
-                            onOpenAppInfoForRestrictedSettings = onOpenAppInfoForRestrictedSettings,
-                            onOpenOemBackgroundSettings = onOpenOemBackgroundSettings,
-                            buildDeviceAdminIntent = buildDeviceAdminIntent,
-                            onRunRecoveryCheck = onRunRecoveryCheck,
-                            onConfirmEmergencyUnlock = onConfirmEmergencyUnlock,
-                            onConfirmEndSessionViaPolicy = onConfirmEndSessionViaPolicy,
-                            onDismissEmergencySheet = onDismissEmergencySheet,
-                            onRelockImmediately = onRelockImmediately,
-                            onStartFocusMode = onStartFocusMode,
-                            onToggleAppBlock = onToggleAppBlock,
-                            onRemoveProtectedApp = onRemoveProtectedApp,
-                            onClearMyAppsFeedback = onClearMyAppsFeedback,
-                            onSetLimitAlertsEnabled = onSetLimitAlertsEnabled,
-                            onSetStrictLockActive = onSetStrictLockActive,
-                            onRequestEmergencyUnlock = onRequestEmergencyUnlock,
-                            onSignOut = onSignOut
-                        )
-                    }
+            .background(MavlyGhostWhite),
+        containerColor = MavlyGhostWhite,
+        bottomBar = {
+            OxamBottomNavBar(
+                selectedTab = selectedTab,
+                onSelectTab = { selectedTab = it }
+            )
+        }
+    ) { innerPadding ->
+        val reducedMotion = LocalReducedMotion.current
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(bottom = innerPadding.calculateBottomPadding())
+        ) {
+            Crossfade(
+                targetState = selectedTab,
+                animationSpec = if (reducedMotion) snap() else tween(160),
+                label = "tabCrossfade"
+            ) { tab ->
+                when (tab) {
+                    OxamMainTab.HOME -> HomeDashboardScreen(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        onNavigateToPermissions = onNavigateToPermissions,
+                        onOpenMyApps = { selectedTab = OxamMainTab.MY_APPS },
+                        onOpenSettings = { selectedTab = OxamMainTab.SETTINGS }
+                    )
+                    OxamMainTab.MY_APPS -> MyAppsScreen(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        onOpenInstalledApps = {
+                            viewModel.loadInstalledApps()
+                            showInstalledAppsPicker = true
+                        }
+                    )
+                    OxamMainTab.ACTIVITY -> ActivityScreen(
+                        uiState = uiState,
+                        viewModel = viewModel
+                    )
+                    OxamMainTab.SETTINGS -> SettingsScreen(
+                        uiState = uiState,
+                        viewModel = viewModel,
+                        onOpenPermissions = onNavigateToPermissions,
+                        onLaunchDeviceAdmin = onLaunchDeviceAdmin
+                    )
                 }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 560.dp)
-                    ) {
-                        MainTabContent(
-                            selectedTab = selectedTab,
-                            uiState = uiState,
-                            onSelectTab = selectTab,
-                            onOpenAddApps = { showInstalledAppsPicker = true },
-                            onRefreshPermissions = onRefreshPermissions,
-                            onToggleProtection = onToggleProtection,
-                            onResetTimer = onResetTimer,
-                            onSelectDurationMinutes = onSelectDurationMinutes,
-                            onOpenPermissionsSetup = onOpenPermissionsSetup,
-                            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                            onOpenUsageAccessSettings = onOpenUsageAccessSettings,
-                            onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
-                            onOpenAppInfoForRestrictedSettings = onOpenAppInfoForRestrictedSettings,
-                            onOpenOemBackgroundSettings = onOpenOemBackgroundSettings,
-                            buildDeviceAdminIntent = buildDeviceAdminIntent,
-                            onRunRecoveryCheck = onRunRecoveryCheck,
-                            onConfirmEmergencyUnlock = onConfirmEmergencyUnlock,
-                            onConfirmEndSessionViaPolicy = onConfirmEndSessionViaPolicy,
-                            onDismissEmergencySheet = onDismissEmergencySheet,
-                            onRelockImmediately = onRelockImmediately,
-                            onStartFocusMode = onStartFocusMode,
-                            onToggleAppBlock = onToggleAppBlock,
-                            onRemoveProtectedApp = onRemoveProtectedApp,
-                            onClearMyAppsFeedback = onClearMyAppsFeedback,
-                            onSetLimitAlertsEnabled = onSetLimitAlertsEnabled,
-                            onSetStrictLockActive = onSetStrictLockActive,
-                            onRequestEmergencyUnlock = onRequestEmergencyUnlock,
-                            onSignOut = onSignOut
-                        )
-                    }
-                }
-                OxamBottomNavBar(
-                    selectedTab = selectedTab,
-                    onSelectTab = selectTab
-                )
             }
         }
     }
 }
 
 @Composable
-private fun MainTabContent(
+private fun OxamBottomNavBar(
     selectedTab: OxamMainTab,
-    uiState: OxamUiState,
-    onSelectTab: (OxamMainTab) -> Unit,
-    onOpenAddApps: () -> Unit,
-    onRefreshPermissions: () -> Unit,
-    onToggleProtection: () -> Unit,
-    onResetTimer: () -> Unit,
-    onSelectDurationMinutes: (Int) -> String?,
-    onOpenPermissionsSetup: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
-    onOpenUsageAccessSettings: () -> Unit,
-    onOpenBatteryOptimizationSettings: () -> Unit,
-    onOpenAppInfoForRestrictedSettings: () -> Unit,
-    onOpenOemBackgroundSettings: () -> Unit,
-    buildDeviceAdminIntent: () -> Intent,
-    onRunRecoveryCheck: () -> Unit,
-    onConfirmEmergencyUnlock: () -> Unit,
-    onConfirmEndSessionViaPolicy: () -> Unit,
-    onDismissEmergencySheet: () -> Unit,
-    onRelockImmediately: () -> Unit,
-    onStartFocusMode: (Int) -> Unit,
-    onToggleAppBlock: (String) -> Unit,
-    onRemoveProtectedApp: (String) -> Unit,
-    onClearMyAppsFeedback: () -> Unit,
-    onSetLimitAlertsEnabled: (Boolean) -> Unit,
-    onSetStrictLockActive: (Boolean) -> Unit,
-    onRequestEmergencyUnlock: () -> Unit,
-    onSignOut: () -> Unit
+    onSelectTab: (OxamMainTab) -> Unit
 ) {
-    when (selectedTab) {
-        OxamMainTab.HOME -> {
-            HomeDashboardScreen(
-                uiState = uiState,
-                onRefreshPermissions = onRefreshPermissions,
-                onToggleProtection = onToggleProtection,
-                onResetTimer = onResetTimer,
-                onSelectDurationMinutes = onSelectDurationMinutes,
-                onNavigateToMyApps = { onSelectTab(OxamMainTab.MY_APPS) },
-                onNavigateToSettings = { onSelectTab(OxamMainTab.SETTINGS) },
-                onOpenPermissionsSetup = onOpenPermissionsSetup,
-                onOpenAppInfoForRestrictedSettings = onOpenAppInfoForRestrictedSettings,
-                onRunRecoveryCheck = onRunRecoveryCheck,
-                onConfirmEmergencyUnlock = onConfirmEmergencyUnlock,
-                onConfirmEndSessionViaPolicy = onConfirmEndSessionViaPolicy,
-                onDismissEmergencySheet = onDismissEmergencySheet,
-                onRelockImmediately = onRelockImmediately,
-                onStartFocusMode = onStartFocusMode
-            )
-        }
-        OxamMainTab.MY_APPS -> {
-            MyAppsScreen(
-                uiState = uiState,
-                onOpenAddApps = onOpenAddApps,
-                onToggleAppBlock = onToggleAppBlock,
-                onRemoveApp = onRemoveProtectedApp,
-                onDismissFeedback = onClearMyAppsFeedback
-            )
-        }
-        OxamMainTab.ACTIVITY -> {
-            ActivityScreen(uiState = uiState)
-        }
-        OxamMainTab.SETTINGS -> {
-            SettingsScreen(
-                uiState = uiState,
-                onRefreshPermissions = onRefreshPermissions,
-                onOpenPermissionsSetup = onOpenPermissionsSetup,
-                onOpenAccessibilitySettings = onOpenAccessibilitySettings,
-                onOpenUsageAccessSettings = onOpenUsageAccessSettings,
-                onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings,
-                onOpenAppInfoForRestrictedSettings = onOpenAppInfoForRestrictedSettings,
-                onOpenOemBackgroundSettings = onOpenOemBackgroundSettings,
-                buildDeviceAdminIntent = buildDeviceAdminIntent,
-                onSetLimitAlertsEnabled = onSetLimitAlertsEnabled,
-                onSetStrictLockActive = onSetStrictLockActive,
-                onRequestEmergencyUnlock = onRequestEmergencyUnlock,
-                onRunRecoveryCheck = onRunRecoveryCheck,
-                onSignOut = onSignOut
-            )
+    val haptics = LocalHapticFeedbackManager.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(26.dp),
+        color = MavlyPureWhite,
+        border = BorderStroke(1.dp, MavlySoftBorder),
+        shadowElevation = 8.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OxamMainTab.entries.forEach { tab ->
+                val isSelected = tab == selectedTab
+                val icon: ImageVector = when (tab) {
+                    OxamMainTab.HOME -> Icons.Rounded.Home
+                    OxamMainTab.MY_APPS -> Icons.Rounded.Apps
+                    OxamMainTab.ACTIVITY -> Icons.Rounded.BarChart
+                    OxamMainTab.SETTINGS -> Icons.Rounded.Settings
+                }
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable {
+                            haptics?.triggerClick()
+                            onSelectTab(tab)
+                        },
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isSelected) MavlyGhostWhite else MavlyPureWhite,
+                    border = if (isSelected) BorderStroke(1.dp, MavlySoftBorder) else null
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = tab.label,
+                                modifier = Modifier.size(22.dp),
+                                tint = if (isSelected) MavlyPianoBlack else MavlyCoolGray
+                            )
+                            if (isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MavlySignatureRed)
+                                )
+                            }
+                        }
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isSelected) MavlyDeepSlate else MavlyCoolGray,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
         }
     }
 }

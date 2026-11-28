@@ -2,469 +2,332 @@ package com.example.session
 
 import android.content.Context
 import android.os.SystemClock
-import android.provider.Settings
+import com.example.model.AppProtectionStatus
+import com.example.model.ProtectedApp
 import com.example.model.ProtectionSessionRecord
-import com.example.permission.PermissionSnapshot
-import com.example.permission.PermissionState
+import com.example.permission.PermissionId
+import com.example.permission.PermissionStatus
 import com.example.permission.SmartPermissionManager
 import com.example.security.OxamSecureStore
+import com.example.service.OxamNotificationHelper
+import com.example.service.OxamPermissionChecker
 import com.example.service.OxamShieldRepository
 import com.example.service.ProtectionForegroundService
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import java.util.UUID
 
-/**
- * Single source of truth for Oxam's protection session lifecycle.
- *
- * Uses monotonic [SystemClock.elapsedRealtime] for tamper-resistant in-boot timing,
- * paired with encrypted wall-clock and boot-count anchors in [OxamSecureStore] for
- * process-death and reboot recovery.
- */
 object ProtectionSessionManager {
 
-    private val _session = MutableStateFlow(ProtectionSessionSnapshot())
-    val session: StateFlow<ProtectionSessionSnapshot> = _session.asStateFlow()
+    fun computeRemainingSeconds(
+        session: ProtectionSession,
+        nowMillis: Long = System.currentTimeMillis(),
+        elapsedRealtimeMillis: Long = SystemClock.elapsedRealtime()
+    ): Long {
+        if (!session.isActiveOrOngoing) return 0L
+        val targetEnd = session.targetEndTime ?: return 0L
+        val startWall = session.startTime
+        val startElapsed = session.startElapsedRealtimeMillis
 
-    @Synchronized
-    fun startSession(
-        context: Context,
-        targetDurationSeconds: Int = 0,
-        requireUsageAccess: Boolean = false,
-        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
-        nowWallClockMs: Long = System.currentTimeMillis(),
-        permissionOverride: PermissionSnapshot? = null
-    ): ProtectionSessionSnapshot {
-        val current = _session.value
-        // Prevent duplicate sessions / multiple timer instances
-        if (current.state == ProtectionSessionState.ACTIVE || current.state == ProtectionSessionState.PREPARING) {
-            return computeLiveSnapshot(current, nowElapsedMs, nowWallClockMs)
-        }
-
-        val ctx = context.applicationContext ?: context
-        val perms = permissionOverride ?: SmartPermissionManager.inspect(ctx)
-
-        // 1. Validate mandatory permissions
-        if (!perms.accessibilityGranted) {
-            val failure = when {
-                perms.isAdvancedProtectionEnabled || perms.devicePolicyBlocksAccessibility ->
-                    FailureReason.ADVANCED_PROTECTION_BLOCKED
-                perms.accessibilityState == PermissionState.RESTRICTED || perms.restrictedSettingsSuspected ->
-                    FailureReason.ACCESSIBILITY_RESTRICTED
-                else -> FailureReason.ACCESSIBILITY_DISABLED
-            }
-            val failed = ProtectionSessionSnapshot(
-                sessionId = "",
-                state = ProtectionSessionState.IDLE,
-                accumulatedActiveSeconds = current.accumulatedActiveSeconds,
-                elapsedProtectionSeconds = current.accumulatedActiveSeconds,
-                degradedReason = perms.diagnostic(com.example.permission.PermissionId.ACCESSIBILITY_SERVICE)?.failureReason
-                    ?: failure.defaultExplanation,
-                failureReason = failure,
-                lastUpdatedWallClockMs = nowWallClockMs
-            )
-            _session.value = failed
-            return failed
-        }
-
-        if (requireUsageAccess && !perms.usageAccessGranted) {
-            val failed = ProtectionSessionSnapshot(
-                sessionId = "",
-                state = ProtectionSessionState.IDLE,
-                accumulatedActiveSeconds = current.accumulatedActiveSeconds,
-                elapsedProtectionSeconds = current.accumulatedActiveSeconds,
-                degradedReason = "Usage Access permission is required before starting a session.",
-                failureReason = FailureReason.USAGE_ACCESS_REVOKED,
-                lastUpdatedWallClockMs = nowWallClockMs
-            )
-            _session.value = failed
-            return failed
-        }
-
-        // 2. Validate protection service readiness (NEVER falsely report ACTIVE if disconnected)
-        val serviceReady = perms.accessibilityHealth.serviceOperational ||
-            OxamShieldRepository.telemetry.value.isServiceOperational
-        val nextState = if (serviceReady) {
-            ProtectionSessionState.ACTIVE
-        } else {
-            ProtectionSessionState.PREPARING
-        }
-
-        val sessionId = current.sessionId.ifBlank { UUID.randomUUID().toString() }
-        val baseAccumulated = if (current.state == ProtectionSessionState.COMPLETED ||
-            current.state == ProtectionSessionState.CANCELLED
+        val remainingMillis = if (
+            startWall != null &&
+            startElapsed != null &&
+            !session.startedBeforeReboot &&
+            elapsedRealtimeMillis >= startElapsed
         ) {
-            0
+            val totalSessionMillis = (targetEnd - startWall).coerceAtLeast(0L)
+            val elapsedSinceStart = elapsedRealtimeMillis - startElapsed
+            (totalSessionMillis - elapsedSinceStart).coerceAtLeast(0L)
         } else {
-            current.accumulatedActiveSeconds.coerceAtLeast(0)
+            (targetEnd - nowMillis).coerceAtLeast(0L)
         }
-
-        val safeTarget = targetDurationSeconds.coerceAtLeast(0)
-        val targetEndElapsed = if (safeTarget > 0) nowElapsedMs + safeTarget * 1000L else 0L
-        val targetEndWall = if (safeTarget > 0) nowWallClockMs + safeTarget * 1000L else 0L
-
-        val created = ProtectionSessionSnapshot(
-            sessionId = sessionId,
-            state = nextState,
-            startedAtWallClockMs = nowWallClockMs,
-            startedAtElapsedRealtimeMs = nowElapsedMs,
-            targetDurationSeconds = safeTarget,
-            targetEndWallClockMs = targetEndWall,
-            targetEndElapsedRealtimeMs = targetEndElapsed,
-            accumulatedActiveSeconds = baseAccumulated,
-            elapsedProtectionSeconds = baseAccumulated,
-            remainingTargetSeconds = safeTarget,
-            bootCountAnchor = readBootCount(ctx),
-            degradedReason = if (nextState == ProtectionSessionState.PREPARING) {
-                "Waiting for Android Accessibility Service to bind..."
-            } else null,
-            failureReason = null,
-            recoveryAttempts = 0,
-            lastUpdatedWallClockMs = nowWallClockMs
-        )
-
-        _session.value = created
-        OxamSecureStore.saveSessionSnapshot(ctx, created)
-        ProtectionForegroundService.startOrUpdate(ctx, created)
-        return created
+        return remainingMillis / 1000L
     }
 
-    @Synchronized
-    fun onAccessibilityServiceConnected(
+    fun activateSession(
         context: Context,
-        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
-        nowWallClockMs: Long = System.currentTimeMillis()
-    ): ProtectionSessionSnapshot {
-        val current = _session.value
-        if (current.state == ProtectionSessionState.PREPARING ||
-            current.state == ProtectionSessionState.DEGRADED ||
-            current.state == ProtectionSessionState.RECOVERING
-        ) {
-            val promoted = current.copy(
-                state = ProtectionSessionState.ACTIVE,
-                startedAtElapsedRealtimeMs = nowElapsedMs,
-                startedAtWallClockMs = nowWallClockMs,
-                degradedReason = null,
-                failureReason = null,
-                recoveryAttempts = 0,
-                bootCountAnchor = readBootCount(context),
-                lastUpdatedWallClockMs = nowWallClockMs
+        store: OxamSecureStore,
+        durationMinutes: Int,
+        apps: List<ProtectedApp>,
+        strictModeEnabled: Boolean,
+        nowMillis: Long = System.currentTimeMillis(),
+        elapsedRealtimeMillis: Long = SystemClock.elapsedRealtime()
+    ): ActivationResult {
+        val current = store.readProtectionSession()
+        if (current.isActiveOrOngoing) {
+            return ActivationResult.Failed(
+                reason = "A protection session is already active.",
+                remediation = "Finish or stop the current session before starting a new one."
             )
-            _session.value = promoted
-            OxamSecureStore.saveSessionSnapshot(context, promoted)
-            ProtectionForegroundService.startOrUpdate(context, promoted)
-            return promoted
         }
-        return current
-    }
 
-    @Synchronized
-    fun markDegraded(
-        context: Context,
-        reason: FailureReason,
-        detail: String = reason.defaultExplanation,
-        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
-        nowWallClockMs: Long = System.currentTimeMillis()
-    ): ProtectionSessionSnapshot {
-        val current = computeLiveSnapshot(_session.value, nowElapsedMs, nowWallClockMs)
-        if (!current.isLiveSession) return current
+        if (durationMinutes < 1 || durationMinutes > 24 * 60) {
+            return ActivationResult.Failed(
+                reason = "Invalid session duration ($durationMinutes min).",
+                remediation = "Select a preset or enter a duration between 1 minute and 24 hours."
+            )
+        }
 
-        val degraded = current.copy(
-            state = ProtectionSessionState.DEGRADED,
-            accumulatedActiveSeconds = current.elapsedProtectionSeconds,
-            startedAtElapsedRealtimeMs = nowElapsedMs,
-            degradedReason = detail,
-            failureReason = reason,
-            lastUpdatedWallClockMs = nowWallClockMs
+        val selectedApps = apps.filter { it.selectedStatus && it.isInstalledOnDevice }
+        if (selectedApps.isEmpty()) {
+            return ActivationResult.Failed(
+                reason = "No installed applications selected to protect.",
+                remediation = "Open My Apps and select at least one installed application.",
+                requiresAppSelection = true
+            )
+        }
+
+        val permissionSnapshot = SmartPermissionManager.inspect(context, store)
+        val accDiag = permissionSnapshot.diagnostics.find { it.id == PermissionId.ACCESSIBILITY }
+        if (accDiag == null || accDiag.status != PermissionStatus.GRANTED) {
+            val restricted = accDiag?.status == PermissionStatus.RESTRICTED || permissionSnapshot.restrictedSettingsLikely
+            return ActivationResult.Failed(
+                reason = accDiag?.failureReason ?: "Accessibility Service is required to enforce app blocking.",
+                remediation = accDiag?.remediationHint ?: "Enable Oxam in Android Accessibility Settings.",
+                requiresAccessibility = true,
+                requiresRestrictedSettings = restricted
+            )
+        }
+
+        val selectedPackages = selectedApps.map { it.packageName }.toSet()
+        OxamShieldRepository.synchronizeAppsAndSession(
+            apps = apps,
+            sessionStatus = SessionLifecycleState.PREPARING,
+            strictModeEnabled = strictModeEnabled,
+            targetEndTimeMillis = null
         )
-        _session.value = degraded
-        OxamSecureStore.saveSessionSnapshot(context, degraded)
-        ProtectionForegroundService.startOrUpdate(context, degraded)
-        return degraded
-    }
 
-    @Synchronized
-    fun markRecovering(
-        context: Context,
-        attempt: Int,
-        detail: String,
-        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
-        nowWallClockMs: Long = System.currentTimeMillis()
-    ): ProtectionSessionSnapshot {
-        val current = computeLiveSnapshot(_session.value, nowElapsedMs, nowWallClockMs)
-        if (!current.isLiveSession) return current
+        val (operational, failureMsg) = OxamShieldRepository.verifyOperational(context, selectedPackages)
+        if (!operational) {
+            OxamShieldRepository.synchronizeAppsAndSession(
+                apps = apps,
+                sessionStatus = SessionLifecycleState.IDLE,
+                strictModeEnabled = false,
+                targetEndTimeMillis = null
+            )
+            return ActivationResult.Failed(
+                reason = failureMsg ?: "Native protection engine is not responding.",
+                remediation = "Verify Oxam Accessibility Service is turned ON and active in Settings.",
+                requiresAccessibility = true
+            )
+        }
 
-        val recovering = current.copy(
-            state = ProtectionSessionState.RECOVERING,
-            recoveryAttempts = attempt,
-            degradedReason = detail,
-            lastUpdatedWallClockMs = nowWallClockMs
+        val targetEndMillis = nowMillis + durationMinutes * 60_000L
+        val session = ProtectionSession(
+            sessionId = "oxam_${nowMillis}",
+            startTime = nowMillis,
+            targetEndTime = targetEndMillis,
+            actualEndTime = null,
+            durationMinutes = durationMinutes,
+            selectedPackages = selectedPackages,
+            sessionStatus = SessionLifecycleState.ACTIVE,
+            strictModeEnabled = strictModeEnabled,
+            startElapsedRealtimeMillis = elapsedRealtimeMillis,
+            cooldownUntilMillis = null,
+            lastReconciledAtMillis = nowMillis,
+            startedBeforeReboot = false,
+            failureReason = null
         )
-        _session.value = recovering
-        OxamSecureStore.saveSessionSnapshot(context, recovering)
-        ProtectionForegroundService.startOrUpdate(context, recovering)
-        return recovering
-    }
 
-    @Synchronized
-    fun tick(
-        context: Context,
-        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
-        nowWallClockMs: Long = System.currentTimeMillis()
-    ): ProtectionSessionSnapshot {
-        val current = _session.value
-        val updated = computeLiveSnapshot(current, nowElapsedMs, nowWallClockMs)
-        if (updated != current) {
-            _session.value = updated
-            if (updated.state == ProtectionSessionState.COMPLETED) {
-                OxamSecureStore.saveSessionSnapshot(context, updated)
-                recordHistory(context, updated, nowWallClockMs)
-                ProtectionForegroundService.stop(context)
+        OxamShieldRepository.synchronizeAppsAndSession(
+            apps = apps,
+            sessionStatus = SessionLifecycleState.ACTIVE,
+            strictModeEnabled = strictModeEnabled,
+            targetEndTimeMillis = targetEndMillis
+        )
+        store.saveProtectionSession(session)
+
+        val updatedApps = apps.map { app ->
+            if (app.selectedStatus && app.isInstalledOnDevice) {
+                app.copy(protectionStatus = AppProtectionStatus.ACTIVE_PROTECTED)
+            } else {
+                app.copy(protectionStatus = if (!app.isInstalledOnDevice) AppProtectionStatus.UNAVAILABLE else AppProtectionStatus.PAUSED)
             }
         }
+        store.saveProtectedApps(updatedApps)
+        ProtectionForegroundService.startOrUpdate(context, session)
+
+        return ActivationResult.Activated(session)
+    }
+
+    fun reconcileFromStore(
+        context: Context,
+        store: OxamSecureStore,
+        nowMillis: Long = System.currentTimeMillis(),
+        elapsedRealtimeMillis: Long = SystemClock.elapsedRealtime(),
+        isPostReboot: Boolean = false
+    ): ProtectionSession {
+        val current = store.readProtectionSession()
+        val apps = store.readProtectedApps()
+
+        if (!current.isActiveOrOngoing) {
+            return current.copy(lastReconciledAtMillis = nowMillis)
+        }
+
+        val effectiveSession = if (isPostReboot) {
+            current.copy(startedBeforeReboot = true)
+        } else {
+            current
+        }
+
+        val remainingSeconds = computeRemainingSeconds(effectiveSession, nowMillis, elapsedRealtimeMillis)
+        if (remainingSeconds <= 0L) {
+            return finalizeSession(
+                context = context,
+                store = store,
+                current = effectiveSession,
+                apps = apps,
+                finalStatus = SessionLifecycleState.COMPLETED,
+                nowMillis = effectiveSession.targetEndTime ?: nowMillis
+            )
+        }
+
+        val accEnabled = OxamPermissionChecker.isAccessibilityEnabled(context)
+        val serviceConnected = OxamShieldRepository.telemetry.value.isServiceConnected
+
+        val nextStatus: SessionLifecycleState
+        val failureReason: String?
+
+        when {
+            effectiveSession.cooldownUntilMillis != null && nowMillis < effectiveSession.cooldownUntilMillis -> {
+                nextStatus = SessionLifecycleState.RECOVERING
+                failureReason = null
+            }
+            !accEnabled -> {
+                nextStatus = SessionLifecycleState.DEGRADED
+                failureReason = "Accessibility permission was disabled during this session."
+                OxamShieldRepository.markServiceDisconnected(failureReason)
+            }
+            !serviceConnected && !isPostReboot -> {
+                nextStatus = SessionLifecycleState.DEGRADED
+                failureReason = "Accessibility service disconnected. Re-enable Oxam in Accessibility Settings."
+                OxamShieldRepository.markServiceDegraded(failureReason)
+            }
+            else -> {
+                nextStatus = SessionLifecycleState.ACTIVE
+                failureReason = null
+            }
+        }
+
+        val updated = effectiveSession.copy(
+            sessionStatus = nextStatus,
+            lastReconciledAtMillis = nowMillis,
+            failureReason = failureReason
+        )
+
+        store.saveProtectionSession(updated)
+        if (isPostReboot) {
+            store.markBootRestored(nowMillis)
+            OxamShieldRepository.setLastBootRestored(nowMillis)
+        }
+
+        OxamShieldRepository.synchronizeAppsAndSession(
+            apps = apps,
+            sessionStatus = nextStatus,
+            strictModeEnabled = updated.strictModeEnabled,
+            targetEndTimeMillis = updated.targetEndTime
+        )
+
+        val updatedApps = apps.map { app ->
+            when {
+                !app.isInstalledOnDevice -> app.copy(protectionStatus = AppProtectionStatus.UNAVAILABLE)
+                !app.selectedStatus -> app.copy(protectionStatus = AppProtectionStatus.PAUSED)
+                nextStatus == SessionLifecycleState.DEGRADED -> app.copy(protectionStatus = AppProtectionStatus.DEGRADED)
+                nextStatus == SessionLifecycleState.ACTIVE || nextStatus == SessionLifecycleState.RECOVERING ->
+                    app.copy(protectionStatus = AppProtectionStatus.ACTIVE_PROTECTED)
+                else -> app.copy(protectionStatus = AppProtectionStatus.PAUSED)
+            }
+        }
+        store.saveProtectedApps(updatedApps)
+
+        if (nextStatus == SessionLifecycleState.DEGRADED && store.readSnapshot().statusNotificationsEnabled) {
+            OxamNotificationHelper.postSessionStatusNotification(
+                context = context,
+                notificationId = 2050,
+                title = "Oxam Protection Degraded",
+                body = failureReason ?: "Tap to restore Accessibility permission."
+            )
+        }
+
+        ProtectionForegroundService.startOrUpdate(context, updated)
         return updated
     }
 
-    @Synchronized
     fun cancelSession(
         context: Context,
-        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
-        nowWallClockMs: Long = System.currentTimeMillis()
-    ): ProtectionSessionSnapshot {
-        val ctx = context.applicationContext ?: context
-        val current = computeLiveSnapshot(_session.value, nowElapsedMs, nowWallClockMs)
-        val cancelled = current.copy(
-            state = ProtectionSessionState.CANCELLED,
-            accumulatedActiveSeconds = current.elapsedProtectionSeconds,
-            elapsedProtectionSeconds = current.elapsedProtectionSeconds,
-            startedAtElapsedRealtimeMs = 0L,
-            targetEndElapsedRealtimeMs = 0L,
-            remainingTargetSeconds = 0,
-            degradedReason = null,
-            failureReason = null,
-            lastUpdatedWallClockMs = nowWallClockMs
-        )
-        _session.value = cancelled
-        OxamSecureStore.saveSessionSnapshot(ctx, cancelled)
-        if (current.isLiveSession) {
-            recordHistory(ctx, cancelled, nowWallClockMs)
+        store: OxamSecureStore,
+        nowMillis: Long = System.currentTimeMillis()
+    ): ProtectionSession {
+        val current = store.readProtectionSession()
+        val apps = store.readProtectedApps()
+        if (!current.isActiveOrOngoing) {
+            return current
         }
-        ProtectionForegroundService.stop(ctx)
-        return cancelled
-    }
-
-    @Synchronized
-    fun resetToIdle(context: Context): ProtectionSessionSnapshot {
-        val ctx = context.applicationContext ?: context
-        val idle = ProtectionSessionSnapshot(state = ProtectionSessionState.IDLE)
-        _session.value = idle
-        OxamSecureStore.saveSessionSnapshot(ctx, idle)
-        ProtectionForegroundService.stop(ctx)
-        return idle
-    }
-
-    /**
-     * Reconciles persisted session state after app process death or device reboot.
-     */
-    @Synchronized
-    fun reconcileFromStore(
-        context: Context,
-        nowElapsedMs: Long = SystemClock.elapsedRealtime(),
-        nowWallClockMs: Long = System.currentTimeMillis(),
-        isPostReboot: Boolean = false,
-        permissionOverride: PermissionSnapshot? = null
-    ): ProtectionSessionSnapshot {
-        val ctx = context.applicationContext ?: context
-        val persisted = OxamSecureStore.readSessionSnapshot(ctx) ?: return _session.value
-        if (!persisted.isLiveSession) {
-            _session.value = persisted
-            return persisted
-        }
-
-        val currentBoot = readBootCount(ctx)
-        val rebootDetected = isPostReboot ||
-            (persisted.bootCountAnchor >= 0 && currentBoot > persisted.bootCountAnchor) ||
-            (persisted.startedAtElapsedRealtimeMs > 0L && nowElapsedMs < persisted.startedAtElapsedRealtimeMs)
-
-        val deltaSeconds = if (rebootDetected) {
-            if (persisted.state == ProtectionSessionState.ACTIVE && persisted.lastUpdatedWallClockMs > 0L) {
-                ((nowWallClockMs - persisted.lastUpdatedWallClockMs) / 1000L).toInt().coerceAtLeast(0)
-            } else {
-                0
-            }
-        } else {
-            if (persisted.state == ProtectionSessionState.ACTIVE && persisted.startedAtElapsedRealtimeMs > 0L) {
-                ((nowElapsedMs - persisted.startedAtElapsedRealtimeMs) / 1000L).toInt().coerceAtLeast(0)
-            } else {
-                0
-            }
-        }
-
-        val newAccumulated = (persisted.accumulatedActiveSeconds + deltaSeconds).coerceAtLeast(0)
-
-        // Check if timed session already completed across process death or reboot
-        if (persisted.targetDurationSeconds > 0 && persisted.targetEndWallClockMs > 0L &&
-            nowWallClockMs >= persisted.targetEndWallClockMs
-        ) {
-            val completed = persisted.copy(
-                state = ProtectionSessionState.COMPLETED,
-                accumulatedActiveSeconds = newAccumulated,
-                elapsedProtectionSeconds = newAccumulated,
-                remainingTargetSeconds = 0,
-                bootCountAnchor = currentBoot,
-                degradedReason = null,
-                failureReason = null,
-                lastUpdatedWallClockMs = nowWallClockMs
-            )
-            _session.value = completed
-            OxamSecureStore.saveSessionSnapshot(ctx, completed)
-            recordHistory(ctx, completed, nowWallClockMs)
-            ProtectionForegroundService.stop(ctx)
-            return completed
-        }
-
-        val remainingSecs = if (persisted.targetDurationSeconds > 0 && persisted.targetEndWallClockMs > 0L) {
-            ((persisted.targetEndWallClockMs - nowWallClockMs) / 1000L).toInt().coerceAtLeast(0)
-        } else {
-            0
-        }
-
-        val perms = permissionOverride ?: SmartPermissionManager.inspect(ctx)
-        val serviceReady = perms.accessibilityHealth.serviceOperational ||
-            OxamShieldRepository.telemetry.value.isServiceOperational
-
-        val restoredState: ProtectionSessionState
-        val failureReason: FailureReason?
-        val degradedReason: String?
-
-        when {
-            !perms.accessibilityGranted -> {
-                restoredState = ProtectionSessionState.DEGRADED
-                failureReason = if (perms.restrictedSettingsSuspected) {
-                    FailureReason.ACCESSIBILITY_RESTRICTED
-                } else {
-                    FailureReason.ACCESSIBILITY_DISABLED
-                }
-                degradedReason = failureReason.defaultExplanation
-            }
-            !serviceReady -> {
-                restoredState = if (rebootDetected) ProtectionSessionState.PREPARING else ProtectionSessionState.DEGRADED
-                failureReason = if (rebootDetected) FailureReason.DEVICE_REBOOTED else FailureReason.ACCESSIBILITY_DISCONNECTED
-                degradedReason = if (rebootDetected) {
-                    "Device rebooted — awaiting Accessibility Service bind."
-                } else {
-                    "Protection service disconnected during background execution."
-                }
-            }
-            else -> {
-                restoredState = ProtectionSessionState.ACTIVE
-                failureReason = null
-                degradedReason = null
-            }
-        }
-
-        val newTargetEndElapsed = if (remainingSecs > 0) nowElapsedMs + remainingSecs * 1000L else 0L
-        val reconciled = persisted.copy(
-            state = restoredState,
-            startedAtElapsedRealtimeMs = nowElapsedMs,
-            startedAtWallClockMs = nowWallClockMs,
-            targetEndElapsedRealtimeMs = newTargetEndElapsed,
-            accumulatedActiveSeconds = newAccumulated,
-            elapsedProtectionSeconds = newAccumulated,
-            remainingTargetSeconds = remainingSecs,
-            bootCountAnchor = currentBoot,
-            failureReason = failureReason,
-            degradedReason = degradedReason,
-            lastUpdatedWallClockMs = nowWallClockMs
-        )
-
-        _session.value = reconciled
-        OxamSecureStore.saveSessionSnapshot(ctx, reconciled)
-        if (reconciled.isLiveSession) {
-            ProtectionForegroundService.startOrUpdate(ctx, reconciled)
-        }
-        return reconciled
-    }
-
-    internal fun computeLiveSnapshot(
-        snapshot: ProtectionSessionSnapshot,
-        nowElapsedMs: Long,
-        nowWallClockMs: Long
-    ): ProtectionSessionSnapshot {
-        if (snapshot.state != ProtectionSessionState.ACTIVE) {
-            val remaining = if (snapshot.targetDurationSeconds > 0 && snapshot.targetEndElapsedRealtimeMs > 0L) {
-                ((snapshot.targetEndElapsedRealtimeMs - nowElapsedMs) / 1000L).toInt().coerceAtLeast(0)
-            } else {
-                snapshot.remainingTargetSeconds
-            }
-            return snapshot.copy(
-                elapsedProtectionSeconds = snapshot.accumulatedActiveSeconds,
-                remainingTargetSeconds = remaining
-            )
-        }
-
-        val segmentSecs = if (snapshot.startedAtElapsedRealtimeMs > 0L && nowElapsedMs >= snapshot.startedAtElapsedRealtimeMs) {
-            ((nowElapsedMs - snapshot.startedAtElapsedRealtimeMs) / 1000L).toInt().coerceAtLeast(0)
-        } else {
-            0
-        }
-        val totalElapsed = snapshot.accumulatedActiveSeconds + segmentSecs
-
-        if (snapshot.targetDurationSeconds > 0 && snapshot.targetEndElapsedRealtimeMs > 0L) {
-            val remaining = ((snapshot.targetEndElapsedRealtimeMs - nowElapsedMs) / 1000L).toInt()
-            if (remaining <= 0) {
-                return snapshot.copy(
-                    state = ProtectionSessionState.COMPLETED,
-                    accumulatedActiveSeconds = totalElapsed,
-                    elapsedProtectionSeconds = totalElapsed,
-                    remainingTargetSeconds = 0,
-                    lastUpdatedWallClockMs = nowWallClockMs
-                )
-            }
-            return snapshot.copy(
-                elapsedProtectionSeconds = totalElapsed,
-                remainingTargetSeconds = remaining
-            )
-        }
-
-        return snapshot.copy(elapsedProtectionSeconds = totalElapsed)
-    }
-
-    fun readBootCount(context: Context): Int {
-        return runCatching {
-            Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
-        }.getOrDefault(0)
-    }
-
-    private fun recordHistory(
-        context: Context,
-        snapshot: ProtectionSessionSnapshot,
-        endWallClockMs: Long
-    ) {
-        if (snapshot.sessionId.isBlank()) return
-        val startMs = if (snapshot.startedAtWallClockMs > 0L) {
-            snapshot.startedAtWallClockMs
-        } else {
-            endWallClockMs - (snapshot.elapsedProtectionSeconds.coerceAtLeast(0) * 1000L)
-        }
-        val packages = OxamShieldRepository.config.value.blockedPackages.toList()
-        OxamSecureStore.appendSessionRecord(
+        return finalizeSession(
             context = context,
-            record = ProtectionSessionRecord(
-                sessionId = snapshot.sessionId,
-                startTimeMillis = startMs,
-                endTimeMillis = endWallClockMs,
-                targetDurationSeconds = snapshot.targetDurationSeconds,
-                actualDurationSeconds = snapshot.elapsedProtectionSeconds,
-                selectedPackages = packages,
-                sessionStatus = snapshot.state
-            )
+            store = store,
+            current = current,
+            apps = apps,
+            finalStatus = SessionLifecycleState.CANCELLED,
+            nowMillis = nowMillis
         )
     }
 
-    @Synchronized
-    fun resetForTesting() {
-        _session.value = ProtectionSessionSnapshot()
+    private fun finalizeSession(
+        context: Context,
+        store: OxamSecureStore,
+        current: ProtectionSession,
+        apps: List<ProtectedApp>,
+        finalStatus: SessionLifecycleState,
+        nowMillis: Long
+    ): ProtectionSession {
+        val start = current.startTime ?: nowMillis
+        val targetEnd = current.targetEndTime ?: nowMillis
+        val blockedCount = OxamShieldRepository.telemetry.value.totalBlockedAttempts
+
+        val record = ProtectionSessionRecord(
+            sessionId = current.sessionId.ifBlank { "oxam_$nowMillis" },
+            startTime = start,
+            targetEndTime = targetEnd,
+            actualEndTime = nowMillis,
+            durationMinutes = current.durationMinutes,
+            selectedPackagesCount = current.selectedPackages.size,
+            sessionStatus = finalStatus,
+            wasStrictMode = current.strictModeEnabled,
+            blockedAttemptsDuringSession = blockedCount
+        )
+        store.appendSessionRecord(record)
+
+        val completedState = current.copy(
+            actualEndTime = nowMillis,
+            sessionStatus = finalStatus,
+            cooldownUntilMillis = null,
+            lastReconciledAtMillis = nowMillis,
+            failureReason = null
+        )
+        store.saveProtectionSession(completedState)
+
+        val resetApps = apps.map { app ->
+            app.copy(
+                protectionStatus = if (app.isInstalledOnDevice) AppProtectionStatus.PAUSED else AppProtectionStatus.UNAVAILABLE
+            )
+        }
+        store.saveProtectedApps(resetApps)
+
+        OxamShieldRepository.synchronizeAppsAndSession(
+            apps = resetApps,
+            sessionStatus = finalStatus,
+            strictModeEnabled = false,
+            targetEndTimeMillis = null
+        )
+        ProtectionForegroundService.stop(context)
+
+        val prefs = store.readSnapshot()
+        if (finalStatus == SessionLifecycleState.COMPLETED && prefs.sessionNotificationsEnabled) {
+            OxamNotificationHelper.postSessionStatusNotification(
+                context = context,
+                notificationId = 2051,
+                title = "Focus Session Completed",
+                body = "Your ${current.durationMinutes}-minute Oxam protection session is complete."
+            )
+        }
+        return completedState
     }
 }

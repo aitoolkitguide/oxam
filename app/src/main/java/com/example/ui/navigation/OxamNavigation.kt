@@ -17,8 +17,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.haptics.LocalHapticFeedbackManager
 import com.example.ui.haptics.rememberHapticFeedbackManager
-import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.OxamMainShell
 import com.example.ui.screens.PermissionsScreen
 import com.example.viewmodel.OxamViewModel
 
@@ -48,6 +48,7 @@ fun OxamNavHost(
             uiState.requiredPermissionsGranted
         ) {
             navController.navigate(OxamRoutes.MAIN_TIMER) {
+                launchSingleTop = true
                 popUpTo(OxamRoutes.LOGIN) { inclusive = false }
             }
         }
@@ -90,7 +91,9 @@ fun OxamNavHost(
                     onGoogleSignInClick = { viewModel.onGoogleSignInClicked() },
                     onDismissNotice = { viewModel.dismissAuthNotice() },
                     onContinueToPermissions = {
-                        navController.navigate(OxamRoutes.PERMISSIONS)
+                        navController.navigate(OxamRoutes.PERMISSIONS) {
+                            launchSingleTop = true
+                        }
                     }
                 )
             }
@@ -106,6 +109,7 @@ fun OxamNavHost(
                     buildDeviceAdminIntent = { viewModel.buildDeviceAdminIntent(context) },
                     onAllRequiredPermissionsVerified = {
                         navController.navigate(OxamRoutes.MAIN_TIMER) {
+                            launchSingleTop = true
                             popUpTo(OxamRoutes.PERMISSIONS) { inclusive = true }
                         }
                     },
@@ -114,33 +118,51 @@ fun OxamNavHost(
                 )
             }
 
-            // Screen 3: Main Timer Screen with ON/OFF Protection Control
+            // Screen 3: 4-Tab Oxam Main Shell (Home, My Apps, Activity, Settings)
             composable(OxamRoutes.MAIN_TIMER) {
-                HomeDashboardScreen(
+                OxamMainShell(
                     uiState = uiState,
                     onRefreshPermissions = { viewModel.refreshSystemPermissions(context) },
-                    onToggleProtection = { viewModel.toggleProtection(context) },
+                    onToggleProtection = { viewModel.onProtectionToggleFromUi(context) },
                     onResetTimer = { viewModel.resetProtectionTimer(context) },
-                    onToggleAppBlock = viewModel::toggleAppBlock,
+                    onSelectDurationMinutes = { minutes ->
+                        viewModel.selectDurationMinutes(context, minutes)
+                    },
                     onOpenPermissionsSetup = {
                         navController.navigate(OxamRoutes.PERMISSIONS) {
+                            launchSingleTop = true
                             popUpTo(OxamRoutes.MAIN_TIMER) { inclusive = true }
                         }
                     },
                     onOpenAccessibilitySettings = { viewModel.openAccessibilitySettings(context) },
                     onOpenUsageAccessSettings = { viewModel.openUsageAccessSettings(context) },
                     onOpenBatteryOptimizationSettings = { viewModel.openBatteryOptimizationSettings(context) },
+                    onOpenAppInfoForRestrictedSettings = { viewModel.openAppInfoForRestrictedSettings(context) },
+                    onOpenOemBackgroundSettings = { viewModel.openOemBackgroundSettings(context) },
                     buildDeviceAdminIntent = { viewModel.buildDeviceAdminIntent(context) },
+                    onRunRecoveryCheck = { viewModel.runRecoveryCheck(context) },
+                    onConfirmEmergencyUnlock = { viewModel.confirmEmergencyUnlock() },
+                    onConfirmEndSessionViaPolicy = { viewModel.confirmEndSessionViaPolicy(context) },
+                    onDismissEmergencySheet = { viewModel.dismissEmergencySheet() },
+                    onRelockImmediately = { viewModel.relockImmediately() },
+                    onStartFocusMode = { mins -> viewModel.startFocusMode(mins) },
+                    onLoadInstalledApps = { viewModel.loadInstalledApps(context) },
+                    onAddSelectedInstalledApps = { candidates ->
+                        viewModel.addSelectedInstalledApps(context, candidates)
+                    },
+                    onToggleAppBlock = viewModel::toggleAppBlock,
+                    onRemoveProtectedApp = { appId -> viewModel.removeProtectedApp(context, appId) },
+                    onClearMyAppsFeedback = { viewModel.clearMyAppsFeedback() },
+                    onSetLimitAlertsEnabled = { enabled -> viewModel.setLimitAlertsEnabled(context, enabled) },
+                    onSetStrictLockActive = { active -> viewModel.setStrictLockActive(active) },
+                    onRequestEmergencyUnlock = { viewModel.onEmergencyUnlockClicked() },
                     onSignOut = {
                         viewModel.signOut(context) {
                             navController.navigate(OxamRoutes.LOGIN) {
                                 popUpTo(0) { inclusive = true }
                             }
                         }
-                    },
-                    onOpenAppInfoForRestrictedSettings = { viewModel.openAppInfoForRestrictedSettings(context) },
-                    onOpenOemBackgroundSettings = { viewModel.openOemBackgroundSettings(context) },
-                    onRunRecoveryCheck = { viewModel.runRecoveryCheck(context) }
+                    }
                 )
             }
         }

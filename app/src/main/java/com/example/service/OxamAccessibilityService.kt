@@ -70,6 +70,12 @@ class OxamAccessibilityService : AccessibilityService() {
             return
         }
 
+        // 0b. Active Session App Guard for user-added custom apps (non-selective short-form apps)
+        if (shouldBlockCustomAppDuringSession(config, pkg)) {
+            triggerCustomAppProtectionBlock(pkg)
+            return
+        }
+
         // Throttle high-frequency TYPE_WINDOW_CONTENT_CHANGED scans while never delaying window switches
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             val prev = lastContentScanByPackage[pkg] ?: 0L
@@ -196,6 +202,40 @@ class OxamAccessibilityService : AccessibilityService() {
         return config.isFocusModeActive &&
             config.focusModeSecondsRemaining > 0 &&
             pkg in config.blockedPackages
+    }
+
+    internal fun shouldBlockCustomAppDuringSession(
+        config: ShieldEngineConfig,
+        pkg: String
+    ): Boolean {
+        return config.isStrictLockActive &&
+            !config.temporaryUnlockActive &&
+            pkg in config.blockedPackages &&
+            pkg !in SELECTIVE_SHORTFORM_PACKAGES
+    }
+
+    private fun triggerCustomAppProtectionBlock(pkg: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastBlockTimestamp < BLOCK_DEBOUNCE_MS) return
+        lastBlockTimestamp = now
+
+        val appLabel = pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+        OxamShieldRepository.recordReelBlocked(pkg, "Protected App Blocked ($appLabel)")
+        performGlobalAction(GLOBAL_ACTION_HOME)
+
+        val blockIntent = Intent(this, StrictLockBlockActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+            putExtra(StrictLockBlockActivity.EXTRA_FOCUS_MODE_LOCKED, false)
+            putExtra(
+                StrictLockBlockActivity.EXTRA_REASON,
+                "$appLabel is protected during your active Oxam focus session."
+            )
+        }
+        runCatching { startActivity(blockIntent) }
     }
 
     private fun triggerFocusModeAppBlock(pkg: String) {
@@ -412,6 +452,12 @@ class OxamAccessibilityService : AccessibilityService() {
         private const val ANTIBYPASS_DEBOUNCE_MS = 1200L
         private const val SHADE_COLLAPSE_DEBOUNCE_MS = 850L
         private const val CONTENT_EVENT_THROTTLE_MS = 150L
+
+        private val SELECTIVE_SHORTFORM_PACKAGES = setOf(
+            ShieldEngineConfig.PACKAGE_INSTAGRAM,
+            ShieldEngineConfig.PACKAGE_YOUTUBE,
+            ShieldEngineConfig.PACKAGE_SNAPCHAT
+        )
 
         private val INSTALLER_PACKAGES = setOf(
             "com.google.android.packageinstaller",

@@ -6,21 +6,29 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.model.AnalyticsRange
+import com.example.model.AppDiscoveryState
+import com.example.model.AppKind
+import com.example.model.BlockedApp
+import com.example.model.InstalledAppCandidate
 import com.example.model.OxamUiState
+import com.example.model.ProtectionDurationConfig
 import com.example.model.SubscriptionPlan
 import com.example.model.defaultBlockedApps
 import com.example.model.isEveningSummaryWindow
 import com.example.permission.SmartPermissionManager
+import com.example.platform.app_discovery.InstalledAppDiscoveryManager
 import com.example.security.OxamSecureStore
 import com.example.service.OxamDevicePolicyHelper
 import com.example.service.OxamNotificationHelper
 import com.example.service.OxamPermissionChecker
 import com.example.service.OxamShieldRepository
+import com.example.service.ShieldEngineConfig
 import com.example.session.ProtectionSessionManager
 import com.example.session.ProtectionSessionSnapshot
 import com.example.session.ProtectionSessionState
 import com.example.session.RecoveryManager
 import com.example.session.RecoveryOutcome
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +36,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -94,6 +103,9 @@ class OxamViewModel : ViewModel() {
             permissionOverride = permSnapshot
         )
 
+        val persistedApps = OxamSecureStore.readProtectedApps(ctx)
+        val history = OxamSecureStore.readSessionHistory(ctx)
+
         if (snapshot.hasPersistedConfig) {
             val restoredPlan = runCatching {
                 SubscriptionPlan.valueOf(snapshot.selectedPlanName)
@@ -110,6 +122,20 @@ class OxamViewModel : ViewModel() {
                 snapshot.elapsedProtectionSeconds
             }
 
+            val hydratedApps = (persistedApps ?: _uiState.value.apps).map { app ->
+                val installed = if (app.kind == AppKind.CUSTOM) {
+                    app.packageNames.any { InstalledAppDiscoveryManager.isPackageInstalledAndSupported(ctx, it) }
+                } else {
+                    true
+                }
+                val blocked = if (persistedApps != null) {
+                    app.isBlocked
+                } else {
+                    app.packageNames.any { it in snapshot.blockedPackages }
+                }
+                app.copy(isBlocked = blocked, isInstalledOnDevice = installed)
+            }
+
             _uiState.update { state ->
                 state.copy(
                     accessibilityGranted = permSnapshot.accessibilityGranted,
@@ -121,6 +147,8 @@ class OxamViewModel : ViewModel() {
                     isServiceOperational = permSnapshot.accessibilityHealth.serviceOperational,
                     permissionSnapshot = permSnapshot,
                     sessionSnapshot = session,
+                    sessionHistory = history,
+                    selectedDurationMinutes = snapshot.selectedDurationMinutes,
                     deviceManagementMode = OxamDevicePolicyHelper.getManagementMode(ctx),
                     uninstallLimitationNotice = OxamDevicePolicyHelper.getUninstallLimitationNotice(ctx),
                     isProtectionActive = effectiveActive,
@@ -142,15 +170,14 @@ class OxamViewModel : ViewModel() {
                     focusModeSecondsRemaining = snapshot.focusModeSecondsRemaining,
                     antiBypassInterceptCount = maxOf(state.antiBypassInterceptCount, snapshot.antiBypassInterceptCount),
                     lastBootRestoredAtMillis = snapshot.lastBootRestoredAtMillis,
-                    apps = state.apps.map { app ->
-                        app.copy(isBlocked = app.packageNames.any { it in snapshot.blockedPackages })
-                    }
+                    apps = hydratedApps
                 )
             }
             if (snapshot.temporaryUnlockActive && snapshot.temporaryUnlockSecondsLeft > 0) {
                 startTempUnlockTicker()
             }
         } else {
+            _uiState.update { it.copy(sessionHistory = history) }
             refreshSystemPermissions(ctx)
             persistCurrentState(ctx)
         }
@@ -175,10 +202,114 @@ class OxamViewModel : ViewModel() {
         _uiState.update { it.copy(authNoticeMessage = null) }
     }
 
+    fun selectDurationMinutes(context: Context, minutes: Int): String? {
+        val current = _uiState.value
+        if (current.isProtectionActive || current.sessionSnapshot.isLiveSession) {
+            return "Cannot change duration while a protection session is running."
+        }
+        if (minutes < ProtectionDurationConfig.MIN_CUSTOM_MINUTES ||
+            minutes > ProtectionDurationConfig.MAX_CUSTOM_MINUTES
+        ) {
+            return "Duration must be between ${ProtectionDurationConfig.MIN_CUSTOM_MINUTES} min and 12 hours."
+        }
+        val ctx = context.applicationContext ?: context
+        appContext = ctx
+        _uiState.update {
+            it.copy(
+                selectedDurationMinutes = minutes,
+                focusPresetMinutes = minutes,
+                remainingFocusSeconds = minutes * 60,
+                protectionFeedbackMessage = null
+            )
+        }
+        OxamSecureStore.saveSelectedDurationMinutes(ctx, minutes)
+        syncShieldConfig(persistToStore = true)
+        return null
+    }
+
+    /**
+     * UI entry point for turning Protection ON or OFF on the Home Screen.
+     * Validates mandatory permissions (Accessibility + Usage Access), selected apps,
+     * duration > 0, and respects existing Emergency Unlock / Strict Mode policies on stop.
+     */
+    fun onProtectionToggleFromUi(context: Context) {
+        val current = _uiState.value
+        if (!current.isProtectionActive && !current.sessionSnapshot.isLiveSession) {
+            toggleProtection(
+                context = context,
+                requireUsageAccess = true
+            )
+        } else {
+            requestStopProtection(context)
+        }
+    }
+
+    fun requestStopProtection(context: Context) {
+        val current = _uiState.value
+        if (current.isOverrideLocked) {
+            _uiState.update {
+                it.copy(protectionFeedbackMessage = "Focus Mode lock is active until the timer completes.")
+            }
+            return
+        }
+        if (current.isProtectionActive && current.isStrictLockActive && !current.temporaryUnlockActive) {
+            val allowed = onEmergencyUnlockClicked()
+            if (!allowed) {
+                _uiState.update {
+                    it.copy(
+                        protectionFeedbackMessage = "Daily emergency unlock limit reached (${current.dailyUnlockQuota}/${current.dailyUnlockQuota}). Wait for your session timer to complete."
+                    )
+                }
+            }
+            return
+        }
+        toggleProtection(context = context, requireUsageAccess = false)
+    }
+
+    fun confirmEndSessionViaPolicy(context: Context) {
+        if (_uiState.value.isOverrideLocked) return
+        cooldownTimerJob?.cancel()
+        val ctx = context.applicationContext ?: context
+        appContext = ctx
+        val cancelled = ProtectionSessionManager.cancelSession(ctx)
+        val permSnapshot = SmartPermissionManager.inspect(ctx)
+        val activePackages = _uiState.value.apps.filter { it.isBlocked }.flatMap { it.packageNames }.toSet()
+        OxamSecureStore.saveProtectionTimerState(
+            context = ctx,
+            isProtectionActive = false,
+            elapsedProtectionSeconds = cancelled.elapsedProtectionSeconds,
+            blockedPackages = activePackages
+        )
+        _uiState.update { state ->
+            val newUsed = if (state.isProActive) {
+                state.emergencyUnlocksUsedToday
+            } else {
+                (state.emergencyUnlocksUsedToday + 1).coerceAtMost(state.dailyUnlockQuota)
+            }
+            state.copy(
+                showEmergencySheet = false,
+                emergencyCooldownSeconds = 0,
+                emergencyUnlocksUsedToday = newUsed,
+                accessibilityGranted = permSnapshot.accessibilityGranted,
+                usageAccessGranted = permSnapshot.usageAccessGranted,
+                permissionSnapshot = permSnapshot,
+                sessionSnapshot = cancelled,
+                sessionHistory = OxamSecureStore.readSessionHistory(ctx),
+                isProtectionActive = false,
+                elapsedProtectionSeconds = cancelled.elapsedProtectionSeconds,
+                isStrictLockActive = false,
+                protectionFeedbackMessage = null
+            )
+        }
+        persistCurrentState(ctx)
+        syncShieldConfig(persistToStore = false)
+    }
+
     fun toggleProtection(
         context: Context,
         nowElapsedMs: Long = SystemClock.elapsedRealtime(),
-        nowWallClockMs: Long = System.currentTimeMillis()
+        nowWallClockMs: Long = System.currentTimeMillis(),
+        requireUsageAccess: Boolean = false
     ) {
         if (nowElapsedMs - lastToggleElapsedRealtimeMs < 250L && lastToggleElapsedRealtimeMs > 0L) {
             return
@@ -189,13 +320,29 @@ class OxamViewModel : ViewModel() {
         appContext = ctx
         val permSnapshot = SmartPermissionManager.inspect(ctx)
         val current = _uiState.value
-        val activePackages = current.apps.filter { it.isBlocked }.flatMap { it.packageNames }.toSet()
+        val activePackages = current.apps
+            .filter { it.isBlocked && it.isInstalledOnDevice }
+            .flatMap { it.packageNames }
+            .toSet()
 
         if (!current.isProtectionActive && !current.sessionSnapshot.isLiveSession) {
+            if (current.selectedDurationMinutes <= 0) {
+                _uiState.update {
+                    it.copy(protectionFeedbackMessage = "Select a valid protection duration before starting.")
+                }
+                return
+            }
+            if (activePackages.isEmpty()) {
+                _uiState.update {
+                    it.copy(protectionFeedbackMessage = "Select at least one app in My Apps before starting protection.")
+                }
+                return
+            }
+
             val started = ProtectionSessionManager.startSession(
                 context = ctx,
-                targetDurationSeconds = 0,
-                requireUsageAccess = false,
+                targetDurationSeconds = current.selectedDurationMinutes * 60,
+                requireUsageAccess = requireUsageAccess,
                 nowElapsedMs = nowElapsedMs,
                 nowWallClockMs = nowWallClockMs,
                 permissionOverride = permSnapshot
@@ -287,6 +434,7 @@ class OxamViewModel : ViewModel() {
                     isServiceOperational = permSnapshot.accessibilityHealth.serviceOperational,
                     permissionSnapshot = permSnapshot,
                     sessionSnapshot = cancelled,
+                    sessionHistory = OxamSecureStore.readSessionHistory(ctx),
                     isProtectionActive = false,
                     elapsedProtectionSeconds = frozenElapsed,
                     isStrictLockActive = it.isOverrideLocked,
@@ -357,6 +505,7 @@ class OxamViewModel : ViewModel() {
     private fun observeSessionUpdates() {
         viewModelScope.launch {
             ProtectionSessionManager.session.collect { session ->
+                val history = appContext?.let { OxamSecureStore.readSessionHistory(it) }
                 _uiState.update { state ->
                     val active = session.state == ProtectionSessionState.ACTIVE && state.accessibilityGranted
                     val nextElapsed = if (session.isLiveSession || session.elapsedProtectionSeconds > 0) {
@@ -366,6 +515,7 @@ class OxamViewModel : ViewModel() {
                     }
                     state.copy(
                         sessionSnapshot = session,
+                        sessionHistory = history ?: state.sessionHistory,
                         isProtectionActive = active,
                         isStrictLockActive = active || state.isOverrideLocked,
                         elapsedProtectionSeconds = nextElapsed,
@@ -374,6 +524,7 @@ class OxamViewModel : ViewModel() {
                             ProtectionSessionState.RECOVERING,
                             ProtectionSessionState.PREPARING -> session.degradedReason ?: state.protectionFeedbackMessage
                             ProtectionSessionState.ACTIVE -> null
+                            ProtectionSessionState.COMPLETED -> "Protection session completed."
                             else -> state.protectionFeedbackMessage
                         }
                     )
@@ -464,6 +615,8 @@ class OxamViewModel : ViewModel() {
             .flatMap { it.packageNames }
             .toSet()
 
+        OxamSecureStore.saveSelectedDurationMinutes(context, state.selectedDurationMinutes)
+        OxamSecureStore.saveProtectedApps(context, state.apps)
         OxamSecureStore.saveProtectionTimerState(
             context = context,
             isProtectionActive = state.isProtectionActive,
@@ -865,10 +1018,174 @@ class OxamViewModel : ViewModel() {
         syncShieldConfig(persistToStore = true)
     }
 
+    fun loadInstalledApps(context: Context) {
+        val ctx = context.applicationContext ?: context
+        appContext = ctx
+        val existingPackages = _uiState.value.apps.flatMap { it.packageNames }.toSet()
+        _uiState.update {
+            it.copy(
+                appDiscoveryState = it.appDiscoveryState.copy(isLoading = true, errorMessage = null)
+            )
+        }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                InstalledAppDiscoveryManager.discoverLaunchableApps(ctx, existingPackages)
+            }
+            _uiState.update { it.copy(appDiscoveryState = result) }
+        }
+    }
+
+    fun addSelectedInstalledApps(
+        context: Context,
+        candidates: List<InstalledAppCandidate>,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        if (candidates.isEmpty()) return
+        val ctx = context.applicationContext ?: context
+        appContext = ctx
+        val current = _uiState.value
+        val existingPackages = current.apps.flatMap { it.packageNames }.toMutableSet()
+        val addedApps = mutableListOf<BlockedApp>()
+        val failedNames = mutableListOf<String>()
+        var duplicateCount = 0
+
+        for (candidate in candidates) {
+            val pkg = candidate.packageName.trim()
+            if (pkg.isBlank()) continue
+            if (pkg in existingPackages) {
+                duplicateCount += 1
+                continue
+            }
+            if (!candidate.isSupported ||
+                !InstalledAppDiscoveryManager.isPackageInstalledAndSupported(ctx, pkg)
+            ) {
+                failedNames.add(candidate.appName)
+                continue
+            }
+            existingPackages.add(pkg)
+            val resolvedKind = when (pkg) {
+                ShieldEngineConfig.PACKAGE_INSTAGRAM -> AppKind.INSTAGRAM
+                ShieldEngineConfig.PACKAGE_YOUTUBE -> AppKind.YOUTUBE
+                ShieldEngineConfig.PACKAGE_SNAPCHAT -> AppKind.SNAPCHAT
+                ShieldEngineConfig.PACKAGE_TIKTOK,
+                ShieldEngineConfig.PACKAGE_TIKTOK_ALT -> AppKind.TIKTOK
+                else -> AppKind.CUSTOM
+            }
+            val targetLabel = when (resolvedKind) {
+                AppKind.INSTAGRAM -> "Reels & Explore Video"
+                AppKind.YOUTUBE -> "Shorts Tab & Player"
+                AppKind.SNAPCHAT -> "Spotlight Feed"
+                AppKind.TIKTOK -> "For You & Short Feed"
+                AppKind.CUSTOM -> "App Guard during Active Protection"
+            }
+            addedApps.add(
+                BlockedApp(
+                    id = pkg,
+                    name = candidate.appName,
+                    packageNames = setOf(pkg),
+                    blockedTargetLabel = targetLabel,
+                    blockedCountToday = 0,
+                    minutesSavedToday = 0,
+                    isBlocked = true,
+                    kind = resolvedKind,
+                    category = candidate.category,
+                    addedAtMillis = nowMillis,
+                    isInstalledOnDevice = true
+                )
+            )
+        }
+
+        val updatedApps = current.apps + addedApps
+        OxamSecureStore.saveProtectedApps(ctx, updatedApps)
+
+        val engineSynced = if (current.isProtectionActive && !current.isServiceOperational) {
+            false
+        } else {
+            true
+        }
+
+        val feedback = buildString {
+            if (addedApps.isNotEmpty()) {
+                val noun = if (addedApps.size == 1) "app" else "apps"
+                if (current.isProtectionActive && engineSynced) {
+                    append("Added ${addedApps.size} $noun and synced with active protection.")
+                } else if (current.isProtectionActive) {
+                    append("Added ${addedApps.size} $noun, but protection service is offline — restore service to enforce.")
+                } else {
+                    append("Added ${addedApps.size} $noun to My Apps (turn Protection ON to enforce).")
+                }
+            }
+            if (failedNames.isNotEmpty()) {
+                if (isNotEmpty()) append(" ")
+                append("Could not add: ${failedNames.joinToString(", ")} (uninstalled or unsupported).")
+            }
+            if (addedApps.isEmpty() && failedNames.isEmpty() && duplicateCount > 0) {
+                append("Selected apps are already in My Apps.")
+            }
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                apps = updatedApps,
+                myAppsFeedbackMessage = feedback.ifBlank { null },
+                appDiscoveryState = state.appDiscoveryState.copy(
+                    candidates = state.appDiscoveryState.candidates.map { c ->
+                        if (c.packageName in existingPackages) c.copy(alreadyAdded = true) else c
+                    }
+                )
+            )
+        }
+        syncShieldConfig(persistToStore = true)
+    }
+
+    fun removeProtectedApp(context: Context, appId: String): Boolean {
+        val current = _uiState.value
+        val targetApp = current.apps.firstOrNull { it.id == appId } ?: return false
+        val activeStrictSession = current.isOverrideLocked ||
+            (current.isProtectionActive && current.isStrictLockActive && !current.temporaryUnlockActive)
+        if (activeStrictSession && targetApp.isBlocked) {
+            _uiState.update {
+                it.copy(
+                    myAppsFeedbackMessage = "Turn off Protection or complete Focus Mode before removing ${targetApp.name}."
+                )
+            }
+            return false
+        }
+        val ctx = context.applicationContext ?: context
+        appContext = ctx
+        val updatedApps = current.apps.filterNot { it.id == appId }
+        val removedPackages = targetApp.packageNames
+        OxamSecureStore.saveProtectedApps(ctx, updatedApps)
+        _uiState.update { state ->
+            state.copy(
+                apps = updatedApps,
+                myAppsFeedbackMessage = "Removed ${targetApp.name} from My Apps.",
+                appDiscoveryState = state.appDiscoveryState.copy(
+                    candidates = state.appDiscoveryState.candidates.map { c ->
+                        if (c.packageName in removedPackages) c.copy(alreadyAdded = false) else c
+                    }
+                )
+            )
+        }
+        syncShieldConfig(persistToStore = true)
+        return true
+    }
+
+    fun clearMyAppsFeedback() {
+        _uiState.update { it.copy(myAppsFeedbackMessage = null) }
+    }
+
     fun toggleAppBlock(appId: String) {
         val current = _uiState.value
         val targetApp = current.apps.firstOrNull { it.id == appId } ?: return
-        if (current.isOverrideLocked && targetApp.isBlocked) {
+        val activeStrictSession = current.isOverrideLocked ||
+            (current.isProtectionActive && current.isStrictLockActive && !current.temporaryUnlockActive)
+        if (activeStrictSession && targetApp.isBlocked) {
+            _uiState.update {
+                it.copy(
+                    myAppsFeedbackMessage = "Active session policy prevents disabling ${targetApp.name} while protection is locked."
+                )
+            }
             return
         }
         _uiState.update { state ->
@@ -1034,6 +1351,8 @@ class OxamViewModel : ViewModel() {
         viewModelScope.launch {
             ProtectionSessionManager.resetToIdle(ctx)
             val permSnapshot = SmartPermissionManager.inspect(ctx)
+            val savedApps = OxamSecureStore.readProtectedApps(ctx) ?: _uiState.value.apps
+            val savedHistory = OxamSecureStore.readSessionHistory(ctx)
             _uiState.update {
                 OxamUiState(
                     isAuthChecking = false,
@@ -1046,9 +1365,11 @@ class OxamViewModel : ViewModel() {
                     isServiceConnected = it.isServiceConnected,
                     isServiceOperational = it.isServiceOperational,
                     permissionSnapshot = permSnapshot,
+                    sessionHistory = savedHistory,
+                    selectedDurationMinutes = it.selectedDurationMinutes,
                     deviceManagementMode = OxamDevicePolicyHelper.getManagementMode(ctx),
                     uninstallLimitationNotice = OxamDevicePolicyHelper.getUninstallLimitationNotice(ctx),
-                    apps = defaultBlockedApps()
+                    apps = savedApps
                 )
             }
             syncShieldConfig(persistToStore = true)

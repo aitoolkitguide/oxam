@@ -7,11 +7,27 @@ import com.example.session.ProtectionSessionSnapshot
 import com.example.session.ProtectionSessionState
 import com.example.session.RecoveryReport
 
+enum class OxamMainTab(val route: String, val label: String) {
+    HOME("tab_home", "Home"),
+    MY_APPS("tab_my_apps", "My Apps"),
+    ACTIVITY("tab_activity", "Activity"),
+    SETTINGS("tab_settings", "Settings")
+}
+
 enum class AppKind {
     INSTAGRAM,
     YOUTUBE,
     SNAPCHAT,
-    TIKTOK
+    TIKTOK,
+    CUSTOM
+}
+
+enum class AppProtectionStatus(val label: String) {
+    STANDBY("Standby"),
+    PREPARING("Preparing"),
+    PROTECTED("Protected"),
+    DEGRADED("Paused (Degraded)"),
+    UNAVAILABLE("Not Installed")
 }
 
 data class BlockedApp(
@@ -23,8 +39,74 @@ data class BlockedApp(
     val minutesSavedToday: Int,
     val liveUsageMinutes: Int = 0,
     val isBlocked: Boolean,
-    val kind: AppKind
+    val kind: AppKind,
+    val category: String = "Social",
+    val addedAtMillis: Long = 0L,
+    val isInstalledOnDevice: Boolean = true
+) {
+    val primaryPackageName: String
+        get() = packageNames.firstOrNull().orEmpty()
+
+    fun resolveProtectionStatus(
+        isSessionActive: Boolean,
+        sessionState: ProtectionSessionState,
+        isServiceOperational: Boolean
+    ): AppProtectionStatus {
+        if (!isInstalledOnDevice) return AppProtectionStatus.UNAVAILABLE
+        if (!isBlocked) return AppProtectionStatus.STANDBY
+        return when {
+            isSessionActive && isServiceOperational -> AppProtectionStatus.PROTECTED
+            sessionState == ProtectionSessionState.PREPARING -> AppProtectionStatus.PREPARING
+            sessionState == ProtectionSessionState.DEGRADED ||
+                sessionState == ProtectionSessionState.RECOVERING -> AppProtectionStatus.DEGRADED
+            else -> AppProtectionStatus.STANDBY
+        }
+    }
+}
+
+data class InstalledAppCandidate(
+    val packageName: String,
+    val appName: String,
+    val category: String = "App",
+    val isSystemApp: Boolean = false,
+    val isSupported: Boolean = true,
+    val unsupportedReason: String? = null,
+    val alreadyAdded: Boolean = false
 )
+
+data class AppDiscoveryState(
+    val isLoading: Boolean = false,
+    val candidates: List<InstalledAppCandidate> = emptyList(),
+    val errorMessage: String? = null,
+    val limitedVisibilityNotice: String? = null
+)
+
+data class ProtectionSessionRecord(
+    val sessionId: String,
+    val startTimeMillis: Long,
+    val endTimeMillis: Long,
+    val targetDurationSeconds: Int,
+    val actualDurationSeconds: Int,
+    val selectedPackages: List<String>,
+    val sessionStatus: ProtectionSessionState
+)
+
+object ProtectionDurationConfig {
+    val PRESET_MINUTES = listOf(15, 30, 60, 120, 240)
+    const val MIN_CUSTOM_MINUTES = 1
+    const val MAX_CUSTOM_MINUTES = 12 * 60 // 720 minutes (12 hours)
+
+    fun formatDurationLabel(totalMinutes: Int): String {
+        val safe = totalMinutes.coerceAtLeast(0)
+        val hours = safe / 60
+        val mins = safe % 60
+        return when {
+            hours > 0 && mins > 0 -> "${hours}h ${mins}m"
+            hours > 0 -> if (hours == 1) "1 hr" else "$hours hrs"
+            else -> "${mins}m"
+        }
+    }
+}
 
 enum class SubscriptionPlan(
     val title: String,
@@ -99,8 +181,12 @@ data class OxamUiState(
     val lastBootRestoredAtMillis: Long = 0L,
     val lastBlockedBanner: String? = null,
     val isProtectionActive: Boolean = false,
+    val selectedDurationMinutes: Int = 30,
     val elapsedProtectionSeconds: Int = 0,
     val protectionFeedbackMessage: String? = null,
+    val myAppsFeedbackMessage: String? = null,
+    val appDiscoveryState: AppDiscoveryState = AppDiscoveryState(),
+    val sessionHistory: List<ProtectionSessionRecord> = emptyList(),
     val isStrictLockActive: Boolean = false,
     val focusPresetMinutes: Int = 45,
     val remainingFocusSeconds: Int = 45 * 60,
@@ -128,6 +214,14 @@ data class OxamUiState(
 ) {
     val sessionState: ProtectionSessionState
         get() = sessionSnapshot.state
+
+    val displayCountdownSeconds: Int
+        get() = when {
+            sessionSnapshot.isLiveSession && sessionSnapshot.targetDurationSeconds > 0 ->
+                sessionSnapshot.remainingTargetSeconds
+            sessionSnapshot.state == ProtectionSessionState.COMPLETED -> 0
+            else -> (selectedDurationMinutes.coerceAtLeast(1) * 60)
+        }
 
     val isSessionDegradedOrRecovering: Boolean
         get() = sessionSnapshot.state == ProtectionSessionState.DEGRADED ||

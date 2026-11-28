@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import com.example.model.OxamUiState
 import com.example.permission.AccessibilityHealthState
 import com.example.permission.InstallOrigin
@@ -70,7 +71,13 @@ class OxamThemeAndUiTest {
     }
 
     @Test
-    fun `LoginScreen renders UI-only Google Auth placeholder and continues to permissions without fake auth`() {
+    fun `LoginScreen renders UI-only Piano Black Google Auth button with oxam drawable and continues cleanly`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val logoDrawable = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.oxam)
+        assertTrue(logoDrawable != null)
+        assertEquals(1312, logoDrawable!!.intrinsicWidth)
+        assertEquals(1199, logoDrawable.intrinsicHeight)
+
         var signInClicked = false
         var dismissed = false
         var continued = false
@@ -87,8 +94,10 @@ class OxamThemeAndUiTest {
         }
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithText("OXAM").assertIsDisplayed()
         composeTestRule.onNodeWithText("Take Back Your Focus.").assertIsDisplayed()
         composeTestRule.onNodeWithText("Your digital bodyguard against endless distractions.").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Continue with Google").assertIsDisplayed()
         composeTestRule.onNodeWithTag("google_login_button").assertIsDisplayed().performClick()
         assertTrue(signInClicked)
 
@@ -204,10 +213,11 @@ class OxamThemeAndUiTest {
     }
 
     @Test
-    fun `Main Timer Screen displays OFF ON and DEGRADED states HHMMSS timer and Diagnostics sheet`() {
-        var signedOut = false
+    fun `HomeDashboardScreen displays Phase 4 copy countdown presets custom validation and ON OFF toggle`() {
+        var settingsClicked = false
         var timerReset = false
-        var recovered = false
+        var selectedMinutesCaptured = 30
+
         composeTestRule.setContent {
             OxamTheme {
                 var state by remember {
@@ -217,13 +227,13 @@ class OxamThemeAndUiTest {
                             accessibilityGranted = true,
                             usageAccessGranted = true,
                             isProtectionActive = false,
-                            elapsedProtectionSeconds = 2732,
+                            selectedDurationMinutes = 30,
+                            elapsedProtectionSeconds = 120,
                             sessionSnapshot = ProtectionSessionSnapshot(
                                 state = ProtectionSessionState.IDLE,
-                                elapsedProtectionSeconds = 2732
+                                elapsedProtectionSeconds = 120
                             ),
-                            deviceManagementMode = DeviceManagementMode.CONSUMER_PROTECTION,
-                            uninstallLimitationNotice = "Consumer Mode notice"
+                            deviceManagementMode = DeviceManagementMode.CONSUMER_PROTECTION
                         )
                     )
                 }
@@ -235,7 +245,8 @@ class OxamThemeAndUiTest {
                         state = state.copy(
                             isProtectionActive = nextActive,
                             sessionSnapshot = state.sessionSnapshot.copy(
-                                state = if (nextActive) ProtectionSessionState.ACTIVE else ProtectionSessionState.CANCELLED
+                                state = if (nextActive) ProtectionSessionState.ACTIVE else ProtectionSessionState.CANCELLED,
+                                targetDurationSeconds = state.selectedDurationMinutes * 60
                             )
                         )
                     },
@@ -246,26 +257,39 @@ class OxamThemeAndUiTest {
                             sessionSnapshot = ProtectionSessionSnapshot(state = ProtectionSessionState.IDLE)
                         )
                     },
-                    onToggleAppBlock = {},
-                    onOpenPermissionsSetup = {},
-                    onOpenAccessibilitySettings = {},
-                    onOpenUsageAccessSettings = {},
-                    onOpenBatteryOptimizationSettings = {},
-                    buildDeviceAdminIntent = { Intent() },
-                    onSignOut = { signedOut = true },
-                    onRunRecoveryCheck = { recovered = true }
+                    onSelectDurationMinutes = { mins ->
+                        selectedMinutesCaptured = mins
+                        state = state.copy(selectedDurationMinutes = mins)
+                        null
+                    },
+                    onNavigateToSettings = { settingsClicked = true }
                 )
             }
         }
         composeTestRule.waitForIdle()
 
-        assertEquals("00:45:32", formatSecondsToHhMmSs(2732))
+        assertEquals("00:30:00", formatSecondsToHhMmSs(30 * 60))
 
-        composeTestRule.onNodeWithText("Your Focus.").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Your digital bodyguard is taking a break.").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Take control of your time.").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Your digital bodyguard is ready.").assertIsDisplayed()
         composeTestRule.onNodeWithText("PROTECTION OFF").assertIsDisplayed()
-        composeTestRule.onNodeWithText("00:45:32").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("protection_summary_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("00:30:00").assertIsDisplayed()
+
+        // Select 1h preset
+        composeTestRule.onNodeWithTag("duration_chip_60").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(60, selectedMinutesCaptured)
+        composeTestRule.onNodeWithText("01:00:00").assertIsDisplayed()
+
+        // Open Custom Duration dialog & validate 0h 0m rejection
+        composeTestRule.onNodeWithTag("duration_chip_custom").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("custom_hours_input").performTextInput("")
+        composeTestRule.onNodeWithTag("custom_duration_confirm_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("custom_duration_error").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.waitForIdle()
 
         // Toggle Protection ON
         composeTestRule.onNodeWithTag("protection_toggle_button").performScrollTo().performClick()
@@ -273,19 +297,14 @@ class OxamThemeAndUiTest {
         composeTestRule.onNodeWithText("Oxam is protecting your attention.").assertIsDisplayed()
         composeTestRule.onNodeWithText("PROTECTION ON").assertIsDisplayed()
 
-        // Toggle Protection OFF and test Reset
+        // Toggle Protection OFF and Reset
         composeTestRule.onNodeWithTag("protection_toggle_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("reset_timer_button").performScrollTo().performClick()
         assertTrue(timerReset)
-        composeTestRule.onNodeWithText("00:00:00").assertIsDisplayed()
 
-        // Open Settings Sheet, verify Diagnostics card & Sign Out
+        // Settings shortcut navigates to Settings tab
         composeTestRule.onNodeWithTag("settings_nav_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Account & Authentication").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("settings_diagnostics_card").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("logout_button").performScrollTo().performClick()
-        assertTrue(signedOut)
+        assertTrue(settingsClicked)
     }
 }

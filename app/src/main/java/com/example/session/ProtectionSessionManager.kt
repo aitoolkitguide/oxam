@@ -3,6 +3,7 @@ package com.example.session
 import android.content.Context
 import android.os.SystemClock
 import android.provider.Settings
+import com.example.model.ProtectionSessionRecord
 import com.example.permission.PermissionSnapshot
 import com.example.permission.PermissionState
 import com.example.permission.SmartPermissionManager
@@ -218,6 +219,7 @@ object ProtectionSessionManager {
             _session.value = updated
             if (updated.state == ProtectionSessionState.COMPLETED) {
                 OxamSecureStore.saveSessionSnapshot(context, updated)
+                recordHistory(context, updated, nowWallClockMs)
                 ProtectionForegroundService.stop(context)
             }
         }
@@ -245,6 +247,9 @@ object ProtectionSessionManager {
         )
         _session.value = cancelled
         OxamSecureStore.saveSessionSnapshot(ctx, cancelled)
+        if (current.isLiveSession) {
+            recordHistory(ctx, cancelled, nowWallClockMs)
+        }
         ProtectionForegroundService.stop(ctx)
         return cancelled
     }
@@ -314,6 +319,7 @@ object ProtectionSessionManager {
             )
             _session.value = completed
             OxamSecureStore.saveSessionSnapshot(ctx, completed)
+            recordHistory(ctx, completed, nowWallClockMs)
             ProtectionForegroundService.stop(ctx)
             return completed
         }
@@ -429,6 +435,32 @@ object ProtectionSessionManager {
         return runCatching {
             Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
         }.getOrDefault(0)
+    }
+
+    private fun recordHistory(
+        context: Context,
+        snapshot: ProtectionSessionSnapshot,
+        endWallClockMs: Long
+    ) {
+        if (snapshot.sessionId.isBlank()) return
+        val startMs = if (snapshot.startedAtWallClockMs > 0L) {
+            snapshot.startedAtWallClockMs
+        } else {
+            endWallClockMs - (snapshot.elapsedProtectionSeconds.coerceAtLeast(0) * 1000L)
+        }
+        val packages = OxamShieldRepository.config.value.blockedPackages.toList()
+        OxamSecureStore.appendSessionRecord(
+            context = context,
+            record = ProtectionSessionRecord(
+                sessionId = snapshot.sessionId,
+                startTimeMillis = startMs,
+                endTimeMillis = endWallClockMs,
+                targetDurationSeconds = snapshot.targetDurationSeconds,
+                actualDurationSeconds = snapshot.elapsedProtectionSeconds,
+                selectedPackages = packages,
+                sessionStatus = snapshot.state
+            )
+        )
     }
 
     @Synchronized

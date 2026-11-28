@@ -1,7 +1,10 @@
 package com.example.ui.components
 
 import android.animation.ValueAnimator
+import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.drawable.Drawable
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,11 +37,23 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,22 +69,28 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.OxamMainTab
+import com.example.platform.app_discovery.InstalledAppDiscoveryManager
 import com.example.ui.theme.MavlyCoolGray
 import com.example.ui.theme.MavlyDeepSlate
 import com.example.ui.theme.MavlyGhostWhite
@@ -266,39 +288,49 @@ fun ClayButton(
     isPrimary: Boolean = true,
     cornerRadius: Dp = 26.dp,
     minHeight: Dp = 58.dp,
+    containerColor: Color? = null,
+    contentColor: Color? = null,
+    borderColor: Color? = null,
+    shadowColor: Color? = null,
     content: @Composable RowScope.() -> Unit
 ) {
-    val containerColor = when {
+    val resolvedContainerColor = when {
         !enabled && !loading -> MavlySoftBorder
-        isPrimary -> MavlySignatureRed
+        containerColor != null -> containerColor
+        isPrimary -> MavlyPianoBlack
         else -> MavlyPureWhite
     }
-    val contentColor = when {
+    val resolvedContentColor = when {
         !enabled && !loading -> MavlyCoolGray
+        contentColor != null -> contentColor
         isPrimary -> MavlyPureWhite
         else -> MavlyDeepSlate
     }
-    val borderColor = when {
-        isPrimary -> MavlySignatureRed.copy(alpha = 0.9f)
+    val resolvedBorderColor = when {
+        !enabled && !loading -> MavlySoftBorder
+        borderColor != null -> borderColor
+        isPrimary -> MavlyPianoBlack
         else -> MavlySoftBorder
     }
-    val shadowColor = when {
+    val resolvedShadowColor = when {
         !enabled && !loading -> MavlyDeepSlate.copy(alpha = 0.04f)
-        isPrimary -> MavlySignatureRed.copy(alpha = 0.24f)
+        shadowColor != null -> shadowColor
+        isPrimary -> MavlyPianoBlack.copy(alpha = 0.22f)
         else -> MavlyDeepSlate.copy(alpha = 0.09f)
     }
-    val highlightAlpha = if (isPrimary) 0.34f else 0.9f
+    val isDarkButton = resolvedContainerColor == MavlyPianoBlack
+    val highlightAlpha = if (isDarkButton) 0.22f else if (isPrimary) 0.34f else 0.9f
 
     ClayCard(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = minHeight),
         cornerRadius = cornerRadius,
-        containerColor = containerColor,
-        borderColor = borderColor,
-        shadowColor = shadowColor,
+        containerColor = resolvedContainerColor,
+        borderColor = resolvedBorderColor,
+        shadowColor = resolvedShadowColor,
         innerHighlightAlpha = highlightAlpha,
-        innerShadeAlpha = if (isPrimary) 0.14f else 0.05f,
+        innerShadeAlpha = if (isDarkButton || isPrimary) 0.14f else 0.05f,
         onClick = onClick,
         enabled = enabled && !loading
     ) {
@@ -314,7 +346,7 @@ fun ClayButton(
                 CircularProgressIndicator(
                     modifier = Modifier.size(20.dp),
                     strokeWidth = 2.5.dp,
-                    color = contentColor
+                    color = resolvedContentColor
                 )
                 Spacer(modifier = Modifier.width(12.dp))
             }
@@ -324,8 +356,9 @@ fun ClayButton(
 }
 
 /**
- * Hero ON/OFF Claymorphism Protection Control for Screen Three.
- * Clearly distinguishes PROTECTION OFF (Pure White clay) vs PROTECTION ON (Signature Red clay).
+ * Hero ON/OFF Claymorphism Protection Control for Home Screen.
+ * Uses Pure White clay when OFF and Piano Black (#000000) clay with Signature Red (#FF2D00)
+ * active indicators when ON — respecting Mavly's rule against full red primary buttons.
  */
 @Composable
 fun ClayProtectionToggle(
@@ -335,7 +368,7 @@ fun ClayProtectionToggle(
 ) {
     val reducedMotion = rememberReducedMotion()
     val containerColor by animateColorAsState(
-        targetValue = if (isActive) MavlySignatureRed else MavlyPureWhite,
+        targetValue = if (isActive) MavlyPianoBlack else MavlyPureWhite,
         animationSpec = if (reducedMotion) tween(0) else tween(260),
         label = "protection_bg"
     )
@@ -345,13 +378,13 @@ fun ClayProtectionToggle(
         label = "protection_fg"
     )
     val subtitleColor by animateColorAsState(
-        targetValue = if (isActive) MavlyPureWhite.copy(alpha = 0.88f) else MavlyCoolGray,
+        targetValue = if (isActive) MavlyPureWhite.copy(alpha = 0.78f) else MavlyCoolGray,
         animationSpec = if (reducedMotion) tween(0) else tween(260),
         label = "protection_sub"
     )
-    val borderColor = if (isActive) MavlySignatureRed else MavlySoftBorder
+    val borderColor = if (isActive) MavlyPianoBlack else MavlySoftBorder
     val shadowColor = if (isActive) {
-        MavlySignatureRed.copy(alpha = 0.28f)
+        MavlyPianoBlack.copy(alpha = 0.24f)
     } else {
         MavlyDeepSlate.copy(alpha = 0.10f)
     }
@@ -360,12 +393,12 @@ fun ClayProtectionToggle(
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 86.dp),
-        cornerRadius = 32.dp,
+        cornerRadius = 30.dp,
         containerColor = containerColor,
         borderColor = borderColor,
         shadowColor = shadowColor,
-        innerHighlightAlpha = if (isActive) 0.35f else 0.95f,
-        innerShadeAlpha = if (isActive) 0.15f else 0.05f,
+        innerHighlightAlpha = if (isActive) 0.24f else 0.95f,
+        innerShadeAlpha = if (isActive) 0.18f else 0.05f,
         onClick = onToggle
     ) {
         Row(
@@ -385,11 +418,11 @@ fun ClayProtectionToggle(
                         .size(50.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isActive) MavlyPureWhite.copy(alpha = 0.2f) else MavlyGhostWhite
+                            if (isActive) MavlySignatureRedTint else MavlyGhostWhite
                         )
                         .border(
                             1.dp,
-                            if (isActive) MavlyPureWhite.copy(alpha = 0.35f) else MavlySoftBorder,
+                            if (isActive) MavlySignatureRed else MavlySoftBorder,
                             CircleShape
                         ),
                     contentAlignment = Alignment.Center
@@ -397,21 +430,34 @@ fun ClayProtectionToggle(
                     Icon(
                         imageVector = if (isActive) Icons.Rounded.VerifiedUser else Icons.Rounded.Shield,
                         contentDescription = null,
-                        tint = if (isActive) MavlyPureWhite else MavlyPianoBlack,
+                        tint = if (isActive) MavlySignatureRed else MavlyPianoBlack,
                         modifier = Modifier.size(26.dp)
                     )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = if (isActive) "PROTECTION ON" else "PROTECTION OFF",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = contentColor
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isActive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(MavlySignatureRed)
+                            )
+                        }
+                        Text(
+                            text = if (isActive) "PROTECTION ON" else "PROTECTION OFF",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = contentColor
+                        )
+                    }
                     Text(
                         text = if (isActive) {
-                            "Tap to pause digital bodyguard"
+                            "Tap to manage or end session"
                         } else {
                             "Tap to activate protection"
                         },
@@ -421,18 +467,18 @@ fun ClayProtectionToggle(
                 }
             }
 
-            // Physical clay pill switch indicator
+            // Physical clay pill switch indicator with Signature Red active accent
             Box(
                 modifier = Modifier
                     .width(56.dp)
                     .height(34.dp)
                     .clip(CircleShape)
                     .background(
-                        if (isActive) MavlyPureWhite.copy(alpha = 0.25f) else MavlyGhostWhite
+                        if (isActive) MavlySignatureRed else MavlyGhostWhite
                     )
                     .border(
                         1.dp,
-                        if (isActive) MavlyPureWhite.copy(alpha = 0.4f) else MavlySoftBorder,
+                        if (isActive) MavlySignatureRed else MavlySoftBorder,
                         CircleShape
                     )
                     .padding(4.dp),
@@ -468,10 +514,10 @@ fun OxamLogoBadge(
             contentAlignment = Alignment.Center
         ) {
             Image(
-                painter = painterResource(id = R.drawable.oxam_logo_mark),
+                painter = painterResource(id = R.drawable.oxam),
                 contentDescription = stringResource(id = R.string.cd_oxam_logo),
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.size(size * 0.64f)
+                modifier = Modifier.size(size * 0.66f)
             )
         }
     }
@@ -658,4 +704,196 @@ fun formatSecondsToHhMmSs(totalSeconds: Int): String {
     val mins = (safe % 3600) / 60
     val secs = safe % 60
     return "%02d:%02d:%02d".format(hours, mins, secs)
+}
+
+fun formatDurationHumanReadable(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val hours = safe / 3600
+    val mins = (safe % 3600) / 60
+    val secs = safe % 60
+    return when {
+        hours > 0 && mins > 0 -> "${hours}h ${mins}m"
+        hours > 0 -> "${hours}h 00m"
+        mins > 0 -> "${mins}m"
+        else -> "${secs}s"
+    }
+}
+
+@Composable
+fun AppPackageIcon(
+    packageName: String,
+    appName: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 44.dp
+) {
+    val context = LocalContext.current
+    val bitmap: ImageBitmap? = remember(packageName) {
+        if (packageName.isBlank()) {
+            null
+        } else {
+            InstalledAppDiscoveryManager.loadAppIconSafely(context, packageName)
+                ?.let { drawableToImageBitmap(it) }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MavlyGhostWhite)
+            .border(1.dp, MavlySoftBorder, RoundedCornerShape(14.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = appName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+            )
+        } else {
+            val initial = appName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "A"
+            Text(
+                text = initial,
+                style = MaterialTheme.typography.titleMedium,
+                color = MavlyDeepSlate,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+private fun drawableToImageBitmap(drawable: Drawable): ImageBitmap? {
+    return runCatching {
+        val width = drawable.intrinsicWidth.coerceIn(48, 128)
+        val height = drawable.intrinsicHeight.coerceIn(48, 128)
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = AndroidCanvas(bmp)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        bmp.asImageBitmap()
+    }.getOrNull()
+}
+
+private fun tabIcons(tab: OxamMainTab): Pair<ImageVector, ImageVector> = when (tab) {
+    OxamMainTab.HOME -> Icons.Rounded.Home to Icons.Outlined.Home
+    OxamMainTab.MY_APPS -> Icons.Rounded.Apps to Icons.Outlined.Apps
+    OxamMainTab.ACTIVITY -> Icons.Rounded.History to Icons.Outlined.History
+    OxamMainTab.SETTINGS -> Icons.Rounded.Settings to Icons.Outlined.Settings
+}
+
+@Composable
+fun OxamBottomNavBar(
+    selectedTab: OxamMainTab,
+    onSelectTab: (OxamMainTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MavlyPureWhite,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = MavlySoftBorder, thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OxamMainTab.entries.forEach { tab ->
+                    val isSelected = tab == selectedTab
+                    val (selectedIcon, unselectedIcon) = tabIcons(tab)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(if (isSelected) MavlyGhostWhite else Color.Transparent)
+                            .clickable(role = Role.Tab) { onSelectTab(tab) }
+                            .padding(vertical = 6.dp, horizontal = 4.dp)
+                            .testTag("nav_tab_${tab.route}"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            Icon(
+                                imageVector = if (isSelected) selectedIcon else unselectedIcon,
+                                contentDescription = tab.label,
+                                tint = if (isSelected) MavlyPianoBlack else MavlyCoolGray,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            if (isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(MavlySignatureRed)
+                                )
+                            }
+                        }
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) MavlyPianoBlack else MavlyCoolGray,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun OxamNavigationRail(
+    selectedTab: OxamMainTab,
+    onSelectTab: (OxamMainTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    NavigationRail(
+        modifier = modifier,
+        containerColor = MavlyPureWhite,
+        contentColor = MavlyDeepSlate
+    ) {
+        Spacer(modifier = Modifier.height(16.dp))
+        OxamLogoBadge(size = 44.dp)
+        Spacer(modifier = Modifier.height(20.dp))
+        OxamMainTab.entries.forEach { tab ->
+            val isSelected = tab == selectedTab
+            val (selectedIcon, unselectedIcon) = tabIcons(tab)
+            NavigationRailItem(
+                selected = isSelected,
+                onClick = { onSelectTab(tab) },
+                icon = {
+                    Icon(
+                        imageVector = if (isSelected) selectedIcon else unselectedIcon,
+                        contentDescription = tab.label
+                    )
+                },
+                label = {
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                },
+                colors = NavigationRailItemDefaults.colors(
+                    selectedIconColor = MavlyPianoBlack,
+                    selectedTextColor = MavlyPianoBlack,
+                    indicatorColor = MavlySignatureRedTint,
+                    unselectedIconColor = MavlyCoolGray,
+                    unselectedTextColor = MavlyCoolGray
+                ),
+                modifier = Modifier.testTag("rail_tab_${tab.route}")
+            )
+        }
+    }
 }

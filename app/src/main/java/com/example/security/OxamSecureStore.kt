@@ -5,11 +5,16 @@ import android.content.SharedPreferences
 import android.os.UserManager
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.example.model.AppKind
+import com.example.model.BlockedApp
+import com.example.model.ProtectionSessionRecord
 import com.example.service.OxamShieldRepository
 import com.example.service.ShieldEngineConfig
 import com.example.session.FailureReason
 import com.example.session.ProtectionSessionSnapshot
 import com.example.session.ProtectionSessionState
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,7 +42,8 @@ data class PersistedSecurityState(
     val lastDailySummaryDateKey: String = "",
     val isFocusModeActive: Boolean = false,
     val focusModeDurationMinutes: Int = 30,
-    val focusModeSecondsRemaining: Int = 0
+    val focusModeSecondsRemaining: Int = 0,
+    val selectedDurationMinutes: Int = 30
 )
 
 fun defaultProtectedPackages(): Set<String> = setOf(
@@ -101,6 +107,9 @@ object OxamSecureStore {
     private const val KEY_SESSION_FAILURE_REASON = "session_failure_reason"
     private const val KEY_SESSION_RECOVERY_ATTEMPTS = "session_recovery_attempts"
     private const val KEY_SESSION_UPDATED_WALL_MS = "session_updated_wall_ms"
+    private const val KEY_SELECTED_DURATION_MINS = "selected_duration_minutes"
+    private const val KEY_PROTECTED_APPS_JSON = "protected_apps_json"
+    private const val KEY_SESSION_HISTORY_JSON = "session_history_json"
     private const val DIRECT_BOOT_PREFS_NAME = "oxam_direct_boot_state"
 
     @Volatile
@@ -426,7 +435,8 @@ object OxamSecureStore {
             lastDailySummaryDateKey = prefs.getString(KEY_LAST_DAILY_SUMMARY_DATE, "") ?: "",
             isFocusModeActive = effectiveFocusModeActive,
             focusModeDurationMinutes = focusModeDurationMinutes,
-            focusModeSecondsRemaining = focusModeSecondsRemaining
+            focusModeSecondsRemaining = focusModeSecondsRemaining,
+            selectedDurationMinutes = prefs.getInt(KEY_SELECTED_DURATION_MINS, 30).coerceIn(1, 720)
         )
     }
 
@@ -523,6 +533,134 @@ object OxamSecureStore {
             recoveryAttempts = prefs.getInt(KEY_SESSION_RECOVERY_ATTEMPTS, 0),
             lastUpdatedWallClockMs = prefs.getLong(KEY_SESSION_UPDATED_WALL_MS, 0L)
         )
+    }
+
+    @Synchronized
+    fun saveSelectedDurationMinutes(context: Context, minutes: Int) {
+        getPrefs(context).edit()
+            .putBoolean(KEY_INITIALIZED, true)
+            .putInt(KEY_SELECTED_DURATION_MINS, minutes.coerceIn(1, 720))
+            .apply()
+    }
+
+    @Synchronized
+    fun saveProtectedApps(context: Context, apps: List<BlockedApp>) {
+        val array = JSONArray()
+        for (app in apps) {
+            val obj = JSONObject().apply {
+                put("id", app.id)
+                put("name", app.name)
+                put("packages", JSONArray(app.packageNames.toList()))
+                put("blockedTargetLabel", app.blockedTargetLabel)
+                put("blockedCountToday", app.blockedCountToday)
+                put("minutesSavedToday", app.minutesSavedToday)
+                put("isBlocked", app.isBlocked)
+                put("kind", app.kind.name)
+                put("category", app.category)
+                put("addedAtMillis", app.addedAtMillis)
+            }
+            array.put(obj)
+        }
+        val activePackages = apps.filter { it.isBlocked }.flatMap { it.packageNames }.toSet()
+        getPrefs(context).edit()
+            .putBoolean(KEY_INITIALIZED, true)
+            .putString(KEY_PROTECTED_APPS_JSON, array.toString())
+            .putStringSet(KEY_BLOCKED_PACKAGES, activePackages)
+            .apply()
+    }
+
+    @Synchronized
+    fun readProtectedApps(context: Context): List<BlockedApp>? {
+        val raw = getPrefs(context).getString(KEY_PROTECTED_APPS_JSON, null) ?: return null
+        return runCatching {
+            val array = JSONArray(raw)
+            val result = mutableListOf<BlockedApp>()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val pkgArr = obj.optJSONArray("packages") ?: JSONArray()
+                val pkgs = linkedSetOf<String>()
+                for (j in 0 until pkgArr.length()) {
+                    val pkg = pkgArr.optString(j)
+                    if (pkg.isNotBlank()) pkgs.add(pkg)
+                }
+                if (pkgs.isEmpty()) continue
+                val kindName = obj.optString("kind", AppKind.CUSTOM.name)
+                val kind = runCatching { AppKind.valueOf(kindName) }.getOrDefault(AppKind.CUSTOM)
+                result.add(
+                    BlockedApp(
+                        id = obj.optString("id", pkgs.first()),
+                        name = obj.optString("name", pkgs.first()),
+                        packageNames = pkgs,
+                        blockedTargetLabel = obj.optString("blockedTargetLabel", "Protected App"),
+                        blockedCountToday = obj.optInt("blockedCountToday", 0),
+                        minutesSavedToday = obj.optInt("minutesSavedToday", 0),
+                        isBlocked = obj.optBoolean("isBlocked", true),
+                        kind = kind,
+                        category = obj.optString("category", "App"),
+                        addedAtMillis = obj.optLong("addedAtMillis", 0L)
+                    )
+                )
+            }
+            result
+        }.getOrNull()
+    }
+
+    @Synchronized
+    fun appendSessionRecord(context: Context, record: ProtectionSessionRecord) {
+        if (record.sessionId.isBlank()) return
+        val existing = readSessionHistory(context)
+            .filterNot { it.sessionId == record.sessionId }
+        val updated = (listOf(record) + existing).take(100)
+        val array = JSONArray()
+        for (entry in updated) {
+            val obj = JSONObject().apply {
+                put("sessionId", entry.sessionId)
+                put("startTimeMillis", entry.startTimeMillis)
+                put("endTimeMillis", entry.endTimeMillis)
+                put("targetDurationSeconds", entry.targetDurationSeconds)
+                put("actualDurationSeconds", entry.actualDurationSeconds)
+                put("selectedPackages", JSONArray(entry.selectedPackages))
+                put("sessionStatus", entry.sessionStatus.name)
+            }
+            array.put(obj)
+        }
+        getPrefs(context).edit()
+            .putBoolean(KEY_INITIALIZED, true)
+            .putString(KEY_SESSION_HISTORY_JSON, array.toString())
+            .apply()
+    }
+
+    @Synchronized
+    fun readSessionHistory(context: Context): List<ProtectionSessionRecord> {
+        val raw = getPrefs(context).getString(KEY_SESSION_HISTORY_JSON, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            val result = mutableListOf<ProtectionSessionRecord>()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val pkgArr = obj.optJSONArray("selectedPackages") ?: JSONArray()
+                val pkgs = mutableListOf<String>()
+                for (j in 0 until pkgArr.length()) {
+                    val pkg = pkgArr.optString(j)
+                    if (pkg.isNotBlank()) pkgs.add(pkg)
+                }
+                val statusName = obj.optString("sessionStatus", ProtectionSessionState.COMPLETED.name)
+                val status = runCatching { ProtectionSessionState.valueOf(statusName) }
+                    .getOrDefault(ProtectionSessionState.COMPLETED)
+                result.add(
+                    ProtectionSessionRecord(
+                        sessionId = obj.optString("sessionId", ""),
+                        startTimeMillis = obj.optLong("startTimeMillis", 0L),
+                        endTimeMillis = obj.optLong("endTimeMillis", 0L),
+                        targetDurationSeconds = obj.optInt("targetDurationSeconds", 0),
+                        actualDurationSeconds = obj.optInt("actualDurationSeconds", 0),
+                        selectedPackages = pkgs,
+                        sessionStatus = status
+                    )
+                )
+            }
+            result
+        }.getOrDefault(emptyList())
     }
 
     @Synchronized

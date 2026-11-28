@@ -45,6 +45,7 @@ import com.example.ui.haptics.LocalHapticFeedbackManager
 import com.example.ui.theme.MavlyCoolGray
 import com.example.ui.theme.MavlyDeepSlate
 import com.example.ui.theme.MavlyGhostWhite
+import com.example.ui.theme.MavlyPianoBlack
 import com.example.ui.theme.MavlyPureWhite
 import com.example.ui.theme.MavlySignatureRed
 import com.example.ui.theme.MavlySoftBorder
@@ -122,7 +123,7 @@ fun LoginScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        // Official Google Sign-In button with premium Claymorphism styling
+                        // Official Google Sign-In button with Piano Black (#000000) Claymorphism styling
                         ClayButton(
                             onClick = {
                                 haptics.triggerClick()
@@ -130,8 +131,12 @@ fun LoginScreen(
                             },
                             loading = isLoading,
                             enabled = !isLoading,
-                            isPrimary = true,
-                            cornerRadius = 24.dp,
+                            isPrimary = false,
+                            containerColor = MavlyPianoBlack,
+                            contentColor = MavlyPureWhite,
+                            borderColor = MavlyPianoBlack,
+                            shadowColor = MavlyPianoBlack.copy(alpha = 0.22f),
+                            cornerRadius = 22.dp,
                             minHeight = 60.dp,
                             modifier = Modifier.testTag("google_login_button")
                         ) {
@@ -194,8 +199,7 @@ fun LoginScreen(
                                     .background(MavlyGhostWhite)
                                     .border(1.dp, MavlySoftBorder, MaterialTheme.shapes.medium)
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
-                                    .testTag("auth_notice_banner")
-                                    .testTag("auth_error_banner"),
+                                    .testTag("auth_notice_banner"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
@@ -216,9 +220,7 @@ fun LoginScreen(
                                         onDismissNotice()
                                         onDismissError()
                                     },
-                                    modifier = Modifier
-                                        .testTag("dismiss_auth_notice_button")
-                                        .testTag("dismiss_auth_error_button")
+                                    modifier = Modifier.testTag("dismiss_auth_notice_button")
                                 ) {
                                     Text(
                                         text = "OK",

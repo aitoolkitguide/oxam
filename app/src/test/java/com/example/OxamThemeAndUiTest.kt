@@ -15,6 +15,17 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.example.model.OxamUiState
+import com.example.permission.AccessibilityHealthState
+import com.example.permission.InstallOrigin
+import com.example.permission.OemCompatibilityManager
+import com.example.permission.OemFamily
+import com.example.permission.PermissionDiagnostic
+import com.example.permission.PermissionId
+import com.example.permission.PermissionSnapshot
+import com.example.permission.PermissionState
+import com.example.service.DeviceManagementMode
+import com.example.session.ProtectionSessionSnapshot
+import com.example.session.ProtectionSessionState
 import com.example.ui.components.formatSecondsToHhMmSs
 import com.example.ui.screens.HomeDashboardScreen
 import com.example.ui.screens.LoginScreen
@@ -59,16 +70,18 @@ class OxamThemeAndUiTest {
     }
 
     @Test
-    fun `LoginScreen renders Google Auth UI with loading and error handling and zero Phone OTP`() {
+    fun `LoginScreen renders UI-only Google Auth placeholder and continues to permissions without fake auth`() {
         var signInClicked = false
         var dismissed = false
+        var continued = false
         composeTestRule.setContent {
             OxamTheme {
                 LoginScreen(
                     isLoading = false,
-                    errorMessage = "Sign-in was cancelled. Tap Continue with Google to try again.",
+                    noticeMessage = "Google Sign-In integration will be available soon.",
                     onGoogleSignInClick = { signInClicked = true },
-                    onDismissError = { dismissed = true }
+                    onDismissNotice = { dismissed = true },
+                    onContinueToPermissions = { continued = true }
                 )
             }
         }
@@ -79,9 +92,12 @@ class OxamThemeAndUiTest {
         composeTestRule.onNodeWithTag("google_login_button").assertIsDisplayed().performClick()
         assertTrue(signInClicked)
 
-        composeTestRule.onNodeWithTag("auth_error_banner").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("dismiss_auth_error_button").performClick()
+        composeTestRule.onNodeWithTag("auth_notice_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dismiss_auth_notice_button").performClick()
         assertTrue(dismissed)
+
+        composeTestRule.onNodeWithTag("continue_to_permissions_button").performScrollTo().performClick()
+        assertTrue(continued)
 
         composeTestRule.onNodeWithTag("auth_privacy_statement").assertIsDisplayed()
         composeTestRule.onNodeWithTag("phone_otp_button").assertDoesNotExist()
@@ -107,7 +123,6 @@ class OxamThemeAndUiTest {
                     onRefreshPermissions = {},
                     onOpenAccessibilitySettings = {},
                     onOpenUsageAccessSettings = {
-                        // Simulate user returning from settings with Usage Access granted
                         state = state.copy(usageAccessGranted = true)
                     },
                     onOpenBatteryOptimizationSettings = {},
@@ -123,16 +138,76 @@ class OxamThemeAndUiTest {
         composeTestRule.onNodeWithText("OPTIONAL HARDENING").assertIsDisplayed()
         assertFalse(autoNavigated)
 
-        // Granting Usage Access (the remaining required permission) auto-navigates even though optional ones are off
         composeTestRule.onNodeWithTag("usage_permission_toggle").performClick()
         composeTestRule.waitForIdle()
         assertTrue(autoNavigated)
     }
 
     @Test
-    fun `Main Timer Screen displays OFF and ON protection states HHMMSS timer and Settings sheet`() {
+    fun `PermissionsScreen renders Restricted Settings recovery flow card and App Info action`() {
+        var openedAppInfo = false
+        val restrictedSnapshot = PermissionSnapshot(
+            androidApiLevel = 34,
+            androidVersionLabel = "Android 14 (API 34)",
+            oemFamily = OemFamily.SAMSUNG,
+            oemGuidance = OemCompatibilityManager.getGuidance(OemFamily.SAMSUNG, 34, isSideloaded = true),
+            installOrigin = InstallOrigin.SIDELOADED_OR_UNKNOWN,
+            isAdvancedProtectionEnabled = false,
+            isBackgroundRestricted = false,
+            devicePolicyBlocksAccessibility = false,
+            accessibilityHealth = AccessibilityHealthState(),
+            deviceAdminActive = false,
+            isDeviceOwner = false,
+            isProfileOwner = false,
+            diagnostics = mapOf(
+                PermissionId.ACCESSIBILITY_SERVICE to PermissionDiagnostic(
+                    id = PermissionId.ACCESSIBILITY_SERVICE,
+                    title = "Accessibility Service",
+                    isRequired = true,
+                    state = PermissionState.RESTRICTED,
+                    supportedApiRange = 28..37,
+                    settingsActionDescription = "Settings → Accessibility → Oxam",
+                    verificationMethod = "AccessibilityManager + Settings.Secure",
+                    failureReason = "Android Restricted Settings blocked Accessibility.",
+                    recoverySteps = listOf(
+                        "Tap Open App Info → ⋮ → Allow restricted settings."
+                    ),
+                    restrictedSettingsLikely = true
+                )
+            )
+        )
+
+        composeTestRule.setContent {
+            OxamTheme {
+                PermissionsScreen(
+                    uiState = OxamUiState(
+                        accessibilityGranted = false,
+                        usageAccessGranted = false,
+                        permissionSnapshot = restrictedSnapshot,
+                        showRestrictedSettingsGuide = true
+                    ),
+                    onRefreshPermissions = {},
+                    onOpenAccessibilitySettings = {},
+                    onOpenUsageAccessSettings = {},
+                    onOpenBatteryOptimizationSettings = {},
+                    buildDeviceAdminIntent = { Intent() },
+                    onAllRequiredPermissionsVerified = {},
+                    onOpenAppInfoForRestrictedSettings = { openedAppInfo = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("restricted_settings_recovery_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("open_app_info_restricted_button").performScrollTo().performClick()
+        assertTrue(openedAppInfo)
+    }
+
+    @Test
+    fun `Main Timer Screen displays OFF ON and DEGRADED states HHMMSS timer and Diagnostics sheet`() {
         var signedOut = false
         var timerReset = false
+        var recovered = false
         composeTestRule.setContent {
             OxamTheme {
                 var state by remember {
@@ -142,7 +217,13 @@ class OxamThemeAndUiTest {
                             accessibilityGranted = true,
                             usageAccessGranted = true,
                             isProtectionActive = false,
-                            elapsedProtectionSeconds = 2732 // 00:45:32
+                            elapsedProtectionSeconds = 2732,
+                            sessionSnapshot = ProtectionSessionSnapshot(
+                                state = ProtectionSessionState.IDLE,
+                                elapsedProtectionSeconds = 2732
+                            ),
+                            deviceManagementMode = DeviceManagementMode.CONSUMER_PROTECTION,
+                            uninstallLimitationNotice = "Consumer Mode notice"
                         )
                     )
                 }
@@ -150,11 +231,20 @@ class OxamThemeAndUiTest {
                     uiState = state,
                     onRefreshPermissions = {},
                     onToggleProtection = {
-                        state = state.copy(isProtectionActive = !state.isProtectionActive)
+                        val nextActive = !state.isProtectionActive
+                        state = state.copy(
+                            isProtectionActive = nextActive,
+                            sessionSnapshot = state.sessionSnapshot.copy(
+                                state = if (nextActive) ProtectionSessionState.ACTIVE else ProtectionSessionState.CANCELLED
+                            )
+                        )
                     },
                     onResetTimer = {
                         timerReset = true
-                        state = state.copy(elapsedProtectionSeconds = 0)
+                        state = state.copy(
+                            elapsedProtectionSeconds = 0,
+                            sessionSnapshot = ProtectionSessionSnapshot(state = ProtectionSessionState.IDLE)
+                        )
                     },
                     onToggleAppBlock = {},
                     onOpenPermissionsSetup = {},
@@ -162,7 +252,8 @@ class OxamThemeAndUiTest {
                     onOpenUsageAccessSettings = {},
                     onOpenBatteryOptimizationSettings = {},
                     buildDeviceAdminIntent = { Intent() },
-                    onSignOut = { signedOut = true }
+                    onSignOut = { signedOut = true },
+                    onRunRecoveryCheck = { recovered = true }
                 )
             }
         }
@@ -189,11 +280,12 @@ class OxamThemeAndUiTest {
         assertTrue(timerReset)
         composeTestRule.onNodeWithText("00:00:00").assertIsDisplayed()
 
-        // Open Minimal Settings Sheet and Sign Out
+        // Open Settings Sheet, verify Diagnostics card & Sign Out
         composeTestRule.onNodeWithTag("settings_nav_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Account & Authentication").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("logout_button").performClick()
+        composeTestRule.onNodeWithTag("settings_diagnostics_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("logout_button").performScrollTo().performClick()
         assertTrue(signedOut)
     }
 }

@@ -5,13 +5,21 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import com.example.R
 import com.example.StrictLockBlockActivity
 import com.example.security.OxamSecureStore
 
+enum class DeviceManagementMode(val label: String) {
+    CONSUMER_PROTECTION("Consumer Protection Mode"),
+    DEVICE_OWNER_MANAGED("Managed Device Owner Mode"),
+    PROFILE_OWNER_MANAGED("Managed Work Profile Mode")
+}
+
 /**
- * Device Policy Controller (DPC) [DeviceAdminReceiver] that prevents silent app uninstallation
- * and intercepts attempts to revoke Device Administrator privileges while Strict Lock is active.
+ * Device Policy Controller (DPC) [DeviceAdminReceiver] that provides transparent
+ * Consumer Anti-Uninstall Deterrence (and hard [DevicePolicyManager.setUninstallBlocked]
+ * ONLY when provisioned as an enterprise Device Owner).
  */
 class OxamDeviceAdminReceiver : DeviceAdminReceiver() {
 
@@ -46,23 +54,36 @@ class OxamDeviceAdminReceiver : DeviceAdminReceiver() {
                 }
             )
 
-            val blockIntent = Intent(context, StrictLockBlockActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP
-                )
-                putExtra(StrictLockBlockActivity.EXTRA_FOCUS_MODE_LOCKED, focusModeRunning)
-                putExtra(
-                    StrictLockBlockActivity.EXTRA_REASON,
-                    if (focusModeRunning) {
-                        "Device Administrator cannot be disabled while Focus Mode timer is running."
+            // Android 10+ (API 29+) enforces Background Activity Launch (BAL) restrictions on BroadcastReceivers.
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                val blockIntent = Intent(context, StrictLockBlockActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+                    putExtra(StrictLockBlockActivity.EXTRA_FOCUS_MODE_LOCKED, focusModeRunning)
+                    putExtra(
+                        StrictLockBlockActivity.EXTRA_REASON,
+                        if (focusModeRunning) {
+                            "Device Administrator cannot be disabled while Focus Mode timer is running."
+                        } else {
+                            "Device Administrator cannot be disabled while Strict Lock is active."
+                        }
+                    )
+                }
+                runCatching { context.startActivity(blockIntent) }
+            } else {
+                OxamNotificationHelper.postRecoveryAlertNotification(
+                    context = context,
+                    title = "Active Protection Warning",
+                    body = if (focusModeRunning) {
+                        "Disabling Device Admin will interrupt your running Focus Mode protection."
                     } else {
-                        "Device Administrator cannot be disabled while Strict Lock is active."
+                        "Disabling Device Admin weakens anti-uninstall protection while Strict Lock is active."
                     }
                 )
             }
-            runCatching { context.startActivity(blockIntent) }
             return context.getString(R.string.device_admin_disable_warning)
         }
 
@@ -92,6 +113,31 @@ object OxamDevicePolicyHelper {
         return runCatching { dpm.isDeviceOwnerApp(context.packageName) }.getOrDefault(false)
     }
 
+    fun isProfileOwner(context: Context): Boolean {
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+            ?: return false
+        return runCatching { dpm.isProfileOwnerApp(context.packageName) }.getOrDefault(false)
+    }
+
+    fun getManagementMode(context: Context): DeviceManagementMode {
+        return when {
+            isDeviceOwner(context) -> DeviceManagementMode.DEVICE_OWNER_MANAGED
+            isProfileOwner(context) -> DeviceManagementMode.PROFILE_OWNER_MANAGED
+            else -> DeviceManagementMode.CONSUMER_PROTECTION
+        }
+    }
+
+    fun getUninstallLimitationNotice(context: Context): String {
+        return when (getManagementMode(context)) {
+            DeviceManagementMode.DEVICE_OWNER_MANAGED ->
+                "Enterprise Device Owner active: hard system uninstall lock is enforced via DevicePolicyManager."
+            DeviceManagementMode.PROFILE_OWNER_MANAGED ->
+                "Work Profile Owner active: work profile rules apply; personal space uninstall remains OS-controlled."
+            DeviceManagementMode.CONSUMER_PROTECTION ->
+                "Consumer Mode: Standard Android allows users to deactivate Device Admin and uninstall apps in System Settings. Oxam provides tamper deterrence, active-session warnings, and immediate boot recovery."
+        }
+    }
+
     fun buildAddDeviceAdminIntent(context: Context): Intent {
         return Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
             putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, getAdminComponent(context))
@@ -103,8 +149,9 @@ object OxamDevicePolicyHelper {
     }
 
     /**
-     * Enforces hard DPC-level uninstall blocking when provisioned as Device Owner,
-     * and keeps standard Device Admin anti-uninstall status synchronized.
+     * Enforces hard DPC-level uninstall blocking ONLY when provisioned as Device Owner,
+     * and keeps standard Device Admin anti-uninstall status synchronized without claiming
+     * consumer-mode devices can block OS uninstallation completely.
      */
     fun syncUninstallPolicy(context: Context, blockUninstall: Boolean): Boolean {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager

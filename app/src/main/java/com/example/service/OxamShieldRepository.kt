@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.os.SystemClock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +37,12 @@ data class BlockedAttemptRecord(
 
 data class ShieldTelemetryState(
     val isServiceConnected: Boolean = false,
+    val isServiceOperational: Boolean = false,
+    val serviceConnectedAtElapsedMs: Long = 0L,
+    val lastHeartbeatElapsedMs: Long = 0L,
+    val disconnectedUnexpectedly: Boolean = false,
+    val lastDisconnectReason: String? = null,
+    val unexpectedDisconnectCount: Int = 0,
     val isDeviceAdminActive: Boolean = false,
     val lastBlockedAttempt: BlockedAttemptRecord? = null,
     val sessionBlocksByPackage: Map<String, Int> = emptyMap(),
@@ -45,7 +52,8 @@ data class ShieldTelemetryState(
 
 /**
  * Shared in-process bridge synchronizing the OS-bound [OxamAccessibilityService],
- * [OxamDeviceAdminReceiver], [OxamBootReceiver], and [com.example.viewmodel.OxamViewModel].
+ * [ProtectionForegroundService], [OxamDeviceAdminReceiver], [OxamBootReceiver],
+ * and [com.example.viewmodel.OxamViewModel].
  */
 object OxamShieldRepository {
 
@@ -73,8 +81,47 @@ object OxamShieldRepository {
         )
     }
 
-    fun setServiceConnected(connected: Boolean) {
-        _telemetry.update { it.copy(isServiceConnected = connected) }
+    fun setServiceConnected(
+        connected: Boolean,
+        operational: Boolean = connected,
+        disconnectReason: String? = null,
+        unexpected: Boolean = false
+    ) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        _telemetry.update { current ->
+            if (connected) {
+                current.copy(
+                    isServiceConnected = true,
+                    isServiceOperational = operational,
+                    serviceConnectedAtElapsedMs = nowElapsed,
+                    lastHeartbeatElapsedMs = nowElapsed,
+                    disconnectedUnexpectedly = false,
+                    lastDisconnectReason = null
+                )
+            } else {
+                current.copy(
+                    isServiceConnected = false,
+                    isServiceOperational = false,
+                    disconnectedUnexpectedly = unexpected,
+                    lastDisconnectReason = disconnectReason ?: current.lastDisconnectReason,
+                    unexpectedDisconnectCount = if (unexpected) {
+                        current.unexpectedDisconnectCount + 1
+                    } else {
+                        current.unexpectedDisconnectCount
+                    }
+                )
+            }
+        }
+    }
+
+    fun recordServiceHeartbeat(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        _telemetry.update { current ->
+            if (!current.isServiceConnected) current
+            else current.copy(
+                isServiceOperational = true,
+                lastHeartbeatElapsedMs = nowElapsedMs
+            )
+        }
     }
 
     fun setDeviceAdminActive(active: Boolean) {
@@ -125,5 +172,9 @@ object OxamShieldRepository {
                 )
             )
         }
+    }
+
+    fun resetTelemetryForTesting() {
+        _telemetry.value = ShieldTelemetryState()
     }
 }

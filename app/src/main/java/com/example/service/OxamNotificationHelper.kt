@@ -19,6 +19,7 @@ object OxamNotificationHelper {
 
     const val CHANNEL_ID = "oxam_mindful_alerts"
     const val NOTIFICATION_ID_LIMIT_ALERT = 4001
+    const val NOTIFICATION_ID_RECOVERY_ALERT = 4002
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -30,12 +31,53 @@ object OxamNotificationHelper {
                     "Mindful Screen-Time Alerts",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Alerts you when approaching your daily social & reel screen-time limit."
+                    description = "Alerts you when approaching your daily social & reel screen-time limit or protection status changes."
                     enableVibration(true)
                 }
                 manager.createNotificationChannel(channel)
             }
         }
+    }
+
+    /**
+     * Dispatches a recovery/protection status notification when protection stops unexpectedly
+     * or required permissions are revoked. Returns true if posted, false if permission is missing.
+     */
+    fun postRecoveryAlertNotification(
+        context: Context,
+        title: String,
+        body: String
+    ): Boolean {
+        if (!OxamPermissionChecker.hasNotificationPermission(context)) {
+            return false
+        }
+        ensureChannel(context)
+
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID_RECOVERY_ALERT,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_oxam)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        return runCatching {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_RECOVERY_ALERT, notification)
+            true
+        }.getOrDefault(false)
     }
 
     /**

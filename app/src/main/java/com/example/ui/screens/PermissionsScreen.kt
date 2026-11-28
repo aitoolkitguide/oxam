@@ -1,8 +1,12 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -28,8 +32,11 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.QueryStats
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -52,6 +59,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.model.OxamUiState
+import com.example.permission.PermissionId
+import com.example.permission.PermissionState
 import com.example.ui.components.ClayButton
 import com.example.ui.components.ClayCard
 import com.example.ui.components.OxamLogoBadge
@@ -75,7 +84,9 @@ fun PermissionsScreen(
     onOpenUsageAccessSettings: () -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
     buildDeviceAdminIntent: () -> Intent,
-    onAllRequiredPermissionsVerified: () -> Unit
+    onAllRequiredPermissionsVerified: () -> Unit,
+    onOpenAppInfoForRestrictedSettings: () -> Unit = {},
+    onOpenOemBackgroundSettings: () -> Unit = {}
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
@@ -83,6 +94,12 @@ fun PermissionsScreen(
 
     val deviceAdminLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        onRefreshPermissions()
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
     ) {
         onRefreshPermissions()
     }
@@ -107,6 +124,16 @@ fun PermissionsScreen(
             onAllRequiredPermissionsVerified()
         }
     }
+
+    val snapshot = uiState.permissionSnapshot
+    val a11yDiag = snapshot?.diagnostic(PermissionId.ACCESSIBILITY_SERVICE)
+    val usageDiag = snapshot?.diagnostic(PermissionId.USAGE_ACCESS)
+    val batteryDiag = snapshot?.diagnostic(PermissionId.BATTERY_OPTIMIZATION)
+    val notifDiag = snapshot?.diagnostic(PermissionId.POST_NOTIFICATIONS)
+    val showRestrictedRecovery = !uiState.accessibilityGranted &&
+        (a11yDiag?.restrictedSettingsLikely == true ||
+            a11yDiag?.state == PermissionState.RESTRICTED ||
+            uiState.showRestrictedSettingsGuide)
 
     OxamScreenFrame {
         Column(
@@ -136,9 +163,17 @@ fun PermissionsScreen(
                 }
 
                 OxamStatusPill(
-                    label = if (uiState.requiredPermissionsGranted) "VERIFIED" else "SETUP",
-                    accentColor = if (uiState.requiredPermissionsGranted) MavlySignatureRed else MavlyCoolGray,
-                    showDot = uiState.requiredPermissionsGranted
+                    label = when {
+                        uiState.requiredPermissionsGranted -> "VERIFIED"
+                        showRestrictedRecovery -> "RESTRICTED"
+                        else -> "SETUP"
+                    },
+                    accentColor = if (uiState.requiredPermissionsGranted || showRestrictedRecovery) {
+                        MavlySignatureRed
+                    } else {
+                        MavlyCoolGray
+                    },
+                    showDot = uiState.requiredPermissionsGranted || showRestrictedRecovery
                 )
             }
 
@@ -171,11 +206,18 @@ fun PermissionsScreen(
 
                 ClayPermissionCard(
                     title = "Accessibility Service",
-                    explanation = "Identifies and blocks distracting Reels, Shorts, and Spotlight feeds while keeping helpful content accessible.",
+                    explanation = a11yDiag?.failureReason
+                        ?: "Identifies and blocks distracting Reels, Shorts, and Spotlight feeds while keeping helpful content accessible.",
                     icon = Icons.Rounded.AccessibilityNew,
                     granted = uiState.accessibilityGranted,
+                    permissionState = a11yDiag?.state,
                     isRequired = true,
-                    actionLabel = if (uiState.accessibilityGranted) "Granted" else "Grant Access",
+                    actionLabel = stateActionLabel(
+                        granted = uiState.accessibilityGranted,
+                        state = a11yDiag?.state,
+                        grantedLabel = "Granted",
+                        defaultLabel = "Grant Access"
+                    ),
                     onClick = {
                         haptics.triggerClick()
                         onOpenAccessibilitySettings()
@@ -183,13 +225,36 @@ fun PermissionsScreen(
                     testTag = "accessibility_permission_toggle"
                 )
 
+                // Dedicated Android 13+ Restricted Settings & Security Policy Recovery Card
+                AnimatedVisibility(visible = showRestrictedRecovery) {
+                    RestrictedSettingsRecoveryCard(
+                        isAdvancedProtection = a11yDiag?.advancedProtectionBlocked == true,
+                        steps = a11yDiag?.recoverySteps.orEmpty(),
+                        onOpenAppInfo = {
+                            haptics.triggerClick()
+                            onOpenAppInfoForRestrictedSettings()
+                        },
+                        onOpenAccessibility = {
+                            haptics.triggerClick()
+                            onOpenAccessibilitySettings()
+                        }
+                    )
+                }
+
                 ClayPermissionCard(
                     title = "Usage Access",
-                    explanation = "Verifies foreground app activity so Oxam knows when protected apps are opened.",
+                    explanation = usageDiag?.failureReason
+                        ?: "Verifies foreground app activity so Oxam knows when protected apps are opened.",
                     icon = Icons.Rounded.QueryStats,
                     granted = uiState.usageAccessGranted,
+                    permissionState = usageDiag?.state,
                     isRequired = true,
-                    actionLabel = if (uiState.usageAccessGranted) "Granted" else "Grant Access",
+                    actionLabel = stateActionLabel(
+                        granted = uiState.usageAccessGranted,
+                        state = usageDiag?.state,
+                        grantedLabel = "Granted",
+                        defaultLabel = "Grant Access"
+                    ),
                     onClick = {
                         haptics.triggerClick()
                         onOpenUsageAccessSettings()
@@ -207,9 +272,10 @@ fun PermissionsScreen(
 
                 ClayPermissionCard(
                     title = "Device Administrator",
-                    explanation = "Prevents accidental tampering or uninstallation while Oxam protection is turned on.",
+                    explanation = "Adds tamper deterrence while protection is active. Standard consumer Android devices still allow removal in Settings unless enterprise-managed.",
                     icon = Icons.Rounded.AdminPanelSettings,
                     granted = uiState.deviceAdminActive,
+                    permissionState = if (uiState.deviceAdminActive) PermissionState.GRANTED else PermissionState.NOT_REQUESTED,
                     isRequired = false,
                     actionLabel = if (uiState.deviceAdminActive) "Active" else "Enable",
                     onClick = {
@@ -223,17 +289,58 @@ fun PermissionsScreen(
 
                 ClayPermissionCard(
                     title = "Battery Exclusion",
-                    explanation = "Keeps Oxam's protection service uninterrupted in the background.",
+                    explanation = buildString {
+                        append(
+                            batteryDiag?.failureReason
+                                ?: "Keeps Oxam's protection service uninterrupted in the background."
+                        )
+                        val note = snapshot?.oemGuidance?.securityAppRestrictionNote
+                        if (!note.isNullOrBlank()) {
+                            append(" ")
+                            append(note)
+                        }
+                    },
                     icon = Icons.Rounded.BatteryChargingFull,
                     granted = uiState.batteryOptimizationIgnored,
+                    permissionState = batteryDiag?.state,
                     isRequired = false,
-                    actionLabel = if (uiState.batteryOptimizationIgnored) "Allowed" else "Allow",
+                    actionLabel = stateActionLabel(
+                        granted = uiState.batteryOptimizationIgnored,
+                        state = batteryDiag?.state,
+                        grantedLabel = "Allowed",
+                        defaultLabel = "Allow"
+                    ),
                     onClick = {
                         haptics.triggerClick()
                         onOpenBatteryOptimizationSettings()
                     },
+                    secondaryActionLabel = if (snapshot?.oemGuidance?.autostartSupported == true) {
+                        "${snapshot.oemFamily.displayName} Background Settings"
+                    } else null,
+                    onSecondaryActionClick = {
+                        haptics.triggerClick()
+                        onOpenOemBackgroundSettings()
+                    },
                     testTag = "battery_permission_toggle"
                 )
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ClayPermissionCard(
+                        title = "Session Alerts (Notifications)",
+                        explanation = notifDiag?.failureReason
+                            ?: "Shows persistent session state and alerts you immediately if Android pauses protection.",
+                        icon = Icons.Rounded.NotificationsActive,
+                        granted = uiState.notificationPermissionGranted,
+                        permissionState = notifDiag?.state,
+                        isRequired = false,
+                        actionLabel = if (uiState.notificationPermissionGranted) "Allowed" else "Allow",
+                        onClick = {
+                            haptics.triggerClick()
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        },
+                        testTag = "notification_permission_toggle"
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(8.dp))
             }
@@ -251,6 +358,8 @@ fun PermissionsScreen(
                         haptics.triggerClick()
                         when {
                             uiState.requiredPermissionsGranted -> onAllRequiredPermissionsVerified()
+                            !uiState.accessibilityGranted && showRestrictedRecovery ->
+                                onOpenAppInfoForRestrictedSettings()
                             !uiState.accessibilityGranted -> onOpenAccessibilitySettings()
                             else -> onOpenUsageAccessSettings()
                         }
@@ -261,6 +370,8 @@ fun PermissionsScreen(
                     Text(
                         text = when {
                             uiState.requiredPermissionsGranted -> "Continue to Focus Timer"
+                            !uiState.accessibilityGranted && showRestrictedRecovery ->
+                                "Open App Info (Allow Restricted)"
                             !uiState.accessibilityGranted -> "Enable Accessibility Service"
                             else -> "Enable Usage Access"
                         },
@@ -296,22 +407,148 @@ fun PermissionsScreen(
 }
 
 @Composable
+private fun RestrictedSettingsRecoveryCard(
+    isAdvancedProtection: Boolean,
+    steps: List<String>,
+    onOpenAppInfo: () -> Unit,
+    onOpenAccessibility: () -> Unit
+) {
+    ClayCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("restricted_settings_recovery_card"),
+        cornerRadius = 26.dp,
+        containerColor = MavlySignatureRedTint,
+        borderColor = MavlySignatureRedBorder,
+        shadowColor = MavlySignatureRed.copy(alpha = 0.08f)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (isAdvancedProtection) Icons.Rounded.WarningAmber else Icons.Rounded.LockOpen,
+                    contentDescription = null,
+                    tint = MavlySignatureRed,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = if (isAdvancedProtection) {
+                        "Android Security Policy Active"
+                    } else {
+                        "Fix \"App was denied access\" (Restricted Setting)"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MavlyDeepSlate,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            val displaySteps = steps.ifEmpty {
+                listOf(
+                    "Open Accessibility Settings and try toggling Oxam once so Android registers the prompt.",
+                    "Tap Open App Info → tap top-right ⋮ menu → Allow restricted settings.",
+                    "Confirm your device PIN or biometric, then enable Oxam in Accessibility Settings."
+                )
+            }
+
+            displaySteps.forEach { step ->
+                Text(
+                    text = "• $step",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MavlyDeepSlate
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ClayButton(
+                    onClick = onOpenAppInfo,
+                    isPrimary = true,
+                    cornerRadius = 18.dp,
+                    minHeight = 48.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("open_app_info_restricted_button")
+                ) {
+                    Text(
+                        text = "Open App Info",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MavlyPureWhite,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                ClayButton(
+                    onClick = onOpenAccessibility,
+                    isPrimary = false,
+                    cornerRadius = 18.dp,
+                    minHeight = 48.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("open_accessibility_recovery_button")
+                ) {
+                    Text(
+                        text = "Accessibility",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MavlyDeepSlate,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun stateActionLabel(
+    granted: Boolean,
+    state: PermissionState?,
+    grantedLabel: String,
+    defaultLabel: String
+): String {
+    if (granted) return grantedLabel
+    return when (state) {
+        PermissionState.RESTRICTED -> "Restricted"
+        PermissionState.DENIED -> "Retry"
+        PermissionState.ERROR -> "Fix"
+        PermissionState.UNSUPPORTED -> "Unavailable"
+        else -> defaultLabel
+    }
+}
+
+@Composable
 private fun ClayPermissionCard(
     title: String,
     explanation: String,
     icon: ImageVector,
     granted: Boolean,
+    permissionState: PermissionState?,
     isRequired: Boolean,
     actionLabel: String,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    secondaryActionLabel: String? = null,
+    onSecondaryActionClick: (() -> Unit)? = null
 ) {
+    val isRestrictedOrError = !granted && (
+        permissionState == PermissionState.RESTRICTED ||
+            permissionState == PermissionState.ERROR
+        )
+
     ClayCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag(testTag),
         cornerRadius = 26.dp,
-        borderColor = if (granted) MavlySignatureRedBorder else MavlySoftBorder,
+        borderColor = if (granted || isRestrictedOrError) MavlySignatureRedBorder else MavlySoftBorder,
         onClick = onClick
     ) {
         Column(
@@ -345,7 +582,7 @@ private fun ClayPermissionCard(
                         Icon(
                             imageVector = icon,
                             contentDescription = title,
-                            tint = if (granted) MavlySignatureRed else MavlyDeepSlate,
+                            tint = if (granted || isRestrictedOrError) MavlySignatureRed else MavlyDeepSlate,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -357,9 +594,13 @@ private fun ClayPermissionCard(
                             color = MavlyDeepSlate
                         )
                         Text(
-                            text = if (isRequired) "Required" else "Optional",
+                            text = when {
+                                permissionState == PermissionState.RESTRICTED -> "Restricted by Android"
+                                isRequired -> "Required"
+                                else -> "Optional"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isRequired && !granted) MavlySignatureRed else MavlyCoolGray
+                            color = if ((isRequired && !granted) || isRestrictedOrError) MavlySignatureRed else MavlyCoolGray
                         )
                     }
                 }
@@ -367,10 +608,10 @@ private fun ClayPermissionCard(
                 // Status & Action Pill
                 Surface(
                     shape = CircleShape,
-                    color = if (granted) MavlySignatureRedTint else MavlyGhostWhite,
-                    border = androidx.compose.foundation.BorderStroke(
+                    color = if (granted || isRestrictedOrError) MavlySignatureRedTint else MavlyGhostWhite,
+                    border = BorderStroke(
                         1.dp,
-                        if (granted) MavlySignatureRedBorder else MavlySoftBorder
+                        if (granted || isRestrictedOrError) MavlySignatureRedBorder else MavlySoftBorder
                     )
                 ) {
                     Row(
@@ -381,13 +622,13 @@ private fun ClayPermissionCard(
                         Icon(
                             imageVector = if (granted) Icons.Rounded.CheckCircle else Icons.AutoMirrored.Rounded.OpenInNew,
                             contentDescription = null,
-                            tint = if (granted) MavlySignatureRed else MavlyDeepSlate,
+                            tint = if (granted || isRestrictedOrError) MavlySignatureRed else MavlyDeepSlate,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = actionLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (granted) MavlySignatureRed else MavlyDeepSlate
+                            color = if (granted || isRestrictedOrError) MavlySignatureRed else MavlyDeepSlate
                         )
                     }
                 }
@@ -398,6 +639,27 @@ private fun ClayPermissionCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MavlyCoolGray
             )
+
+            if (!secondaryActionLabel.isNullOrBlank() && onSecondaryActionClick != null) {
+                TextButton(
+                    onClick = onSecondaryActionClick,
+                    modifier = Modifier.testTag("${testTag}_secondary_action")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        tint = MavlySignatureRed,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = secondaryActionLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MavlySignatureRed,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
     }
 }

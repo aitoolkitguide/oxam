@@ -108,7 +108,9 @@ fun OxamNavHost(
                         navController.navigate(OxamRoutes.MAIN_TIMER) {
                             popUpTo(OxamRoutes.PERMISSIONS) { inclusive = true }
                         }
-                    }
+                    },
+                    onOpenAppInfoForRestrictedSettings = { viewModel.openAppInfoForRestrictedSettings(context) },
+                    onOpenOemBackgroundSettings = { viewModel.openOemBackgroundSettings(context) }
                 )
             }
 
@@ -135,7 +137,10 @@ fun OxamNavHost(
                                 popUpTo(0) { inclusive = true }
                             }
                         }
-                    }
+                    },
+                    onOpenAppInfoForRestrictedSettings = { viewModel.openAppInfoForRestrictedSettings(context) },
+                    onOpenOemBackgroundSettings = { viewModel.openOemBackgroundSettings(context) },
+                    onRunRecoveryCheck = { viewModel.runRecoveryCheck(context) }
                 )
             }
         }

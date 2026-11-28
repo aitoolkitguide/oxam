@@ -1,6 +1,11 @@
 package com.example.model
 
+import com.example.permission.PermissionSnapshot
+import com.example.service.DeviceManagementMode
 import com.example.service.ShieldEngineConfig
+import com.example.session.ProtectionSessionSnapshot
+import com.example.session.ProtectionSessionState
+import com.example.session.RecoveryReport
 
 enum class AppKind {
     INSTAGRAM,
@@ -83,6 +88,13 @@ data class OxamUiState(
     val batteryOptimizationIgnored: Boolean = false,
     val notificationPermissionGranted: Boolean = false,
     val isServiceConnected: Boolean = false,
+    val isServiceOperational: Boolean = false,
+    val permissionSnapshot: PermissionSnapshot? = null,
+    val sessionSnapshot: ProtectionSessionSnapshot = ProtectionSessionSnapshot(),
+    val recoveryReport: RecoveryReport? = null,
+    val showRestrictedSettingsGuide: Boolean = false,
+    val deviceManagementMode: DeviceManagementMode = DeviceManagementMode.CONSUMER_PROTECTION,
+    val uninstallLimitationNotice: String = "",
     val antiBypassInterceptCount: Int = 0,
     val lastBootRestoredAtMillis: Long = 0L,
     val lastBlockedBanner: String? = null,
@@ -114,6 +126,13 @@ data class OxamUiState(
     val focusModeDurationMinutes: Int = 30,
     val focusModeSecondsRemaining: Int = 0
 ) {
+    val sessionState: ProtectionSessionState
+        get() = sessionSnapshot.state
+
+    val isSessionDegradedOrRecovering: Boolean
+        get() = sessionSnapshot.state == ProtectionSessionState.DEGRADED ||
+            sessionSnapshot.state == ProtectionSessionState.RECOVERING
+
     val requiredPermissionsGranted: Boolean
         get() = accessibilityGranted && usageAccessGranted
 

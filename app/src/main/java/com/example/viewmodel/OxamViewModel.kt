@@ -10,11 +10,17 @@ import com.example.model.OxamUiState
 import com.example.model.SubscriptionPlan
 import com.example.model.defaultBlockedApps
 import com.example.model.isEveningSummaryWindow
+import com.example.permission.SmartPermissionManager
 import com.example.security.OxamSecureStore
 import com.example.service.OxamDevicePolicyHelper
 import com.example.service.OxamNotificationHelper
 import com.example.service.OxamPermissionChecker
 import com.example.service.OxamShieldRepository
+import com.example.session.ProtectionSessionManager
+import com.example.session.ProtectionSessionSnapshot
+import com.example.session.ProtectionSessionState
+import com.example.session.RecoveryManager
+import com.example.session.RecoveryOutcome
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,17 +46,17 @@ class OxamViewModel : ViewModel() {
     private var appContext: Context? = null
     private var lastToggleElapsedRealtimeMs: Long = 0L
 
-    private var protectionBaseSeconds: Int = 0
-    private var protectionStartedWallClockMs: Long = 0L
-
     init {
         startFocusTicker()
         observeShieldTelemetry()
+        observeSessionUpdates()
+        observeRecoveryReports()
         syncShieldConfig(persistToStore = false)
     }
 
     /**
-     * Hydrates encrypted protection timers, blocked app rules, and permission states on cold launch.
+     * Hydrates encrypted protection timers, blocked app rules, session state,
+     * and version-aware permission diagnostics on cold launch.
      */
     fun initializeSession(context: Context) {
         val ctx = context.applicationContext ?: context
@@ -58,36 +64,22 @@ class OxamViewModel : ViewModel() {
         hydrateFromSecureStore(ctx)
 
         viewModelScope.launch {
-            val permStatus = OxamPermissionChecker.checkPermissions(ctx)
-            _uiState.update { state ->
-                val canKeepProtectionActive = state.isProtectionActive && permStatus.accessibilityEnabled
-                if (state.isProtectionActive && !permStatus.accessibilityEnabled) {
-                    protectionBaseSeconds = state.elapsedProtectionSeconds
-                    protectionStartedWallClockMs = 0L
-                    val activePkgs = state.apps.filter { it.isBlocked }.flatMap { it.packageNames }.toSet()
-                    OxamSecureStore.saveProtectionTimerState(
-                        context = ctx,
-                        isProtectionActive = false,
-                        elapsedProtectionSeconds = protectionBaseSeconds,
-                        blockedPackages = activePkgs
-                    )
-                }
-                state.copy(
-                    isAuthChecking = false,
-                    accessibilityGranted = permStatus.accessibilityEnabled,
-                    usageAccessGranted = permStatus.usageAccessGranted,
-                    deviceAdminActive = permStatus.deviceAdminActive,
-                    batteryOptimizationIgnored = permStatus.batteryOptimizationIgnored,
-                    notificationPermissionGranted = permStatus.notificationPermissionGranted,
-                    isProtectionActive = canKeepProtectionActive,
-                    isStrictLockActive = canKeepProtectionActive || state.isOverrideLocked,
-                    protectionFeedbackMessage = if (state.isProtectionActive && !permStatus.accessibilityEnabled) {
-                        "Accessibility permission was disabled. Protection paused."
-                    } else {
-                        state.protectionFeedbackMessage
-                    }
+            val permSnapshot = SmartPermissionManager.inspect(ctx)
+            val reconciled = ProtectionSessionManager.reconcileFromStore(
+                context = ctx,
+                permissionOverride = permSnapshot
+            )
+            if (reconciled.state == ProtectionSessionState.DEGRADED ||
+                reconciled.state == ProtectionSessionState.PREPARING
+            ) {
+                RecoveryManager.diagnoseAndRecover(
+                    context = ctx,
+                    reason = reconciled.failureReason,
+                    permissionOverride = permSnapshot
                 )
             }
+
+            applySnapshotAndSession(ctx, permSnapshot, ProtectionSessionManager.session.value)
             syncShieldConfig(persistToStore = false)
         }
     }
@@ -96,7 +88,11 @@ class OxamViewModel : ViewModel() {
         val ctx = context.applicationContext ?: context
         appContext = ctx
         val snapshot = OxamSecureStore.restoreIntoRepository(ctx)
-        val permStatus = OxamPermissionChecker.checkPermissions(ctx)
+        val permSnapshot = SmartPermissionManager.inspect(ctx)
+        val session = ProtectionSessionManager.reconcileFromStore(
+            context = ctx,
+            permissionOverride = permSnapshot
+        )
 
         if (snapshot.hasPersistedConfig) {
             val restoredPlan = runCatching {
@@ -104,29 +100,32 @@ class OxamViewModel : ViewModel() {
             }.getOrDefault(SubscriptionPlan.YEARLY)
             val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
-            val activeProtected = snapshot.isProtectionActive && permStatus.accessibilityEnabled
-            protectionBaseSeconds = snapshot.elapsedProtectionSeconds
-            protectionStartedWallClockMs = if (activeProtected) System.currentTimeMillis() else 0L
+            val effectiveActive = session.state == ProtectionSessionState.ACTIVE &&
+                permSnapshot.accessibilityGranted &&
+                permSnapshot.accessibilityHealth.serviceOperational
 
-            if (snapshot.isProtectionActive && !permStatus.accessibilityEnabled) {
-                OxamSecureStore.saveProtectionTimerState(
-                    context = ctx,
-                    isProtectionActive = false,
-                    elapsedProtectionSeconds = protectionBaseSeconds,
-                    blockedPackages = snapshot.blockedPackages
-                )
+            val effectiveElapsed = if (session.elapsedProtectionSeconds > 0 || session.isLiveSession) {
+                session.elapsedProtectionSeconds
+            } else {
+                snapshot.elapsedProtectionSeconds
             }
 
             _uiState.update { state ->
                 state.copy(
-                    accessibilityGranted = permStatus.accessibilityEnabled,
-                    usageAccessGranted = permStatus.usageAccessGranted,
-                    deviceAdminActive = permStatus.deviceAdminActive,
-                    batteryOptimizationIgnored = permStatus.batteryOptimizationIgnored,
-                    notificationPermissionGranted = permStatus.notificationPermissionGranted,
-                    isProtectionActive = activeProtected,
-                    elapsedProtectionSeconds = protectionBaseSeconds,
-                    isStrictLockActive = activeProtected || snapshot.isFocusModeActive,
+                    accessibilityGranted = permSnapshot.accessibilityGranted,
+                    usageAccessGranted = permSnapshot.usageAccessGranted,
+                    deviceAdminActive = permSnapshot.deviceAdminActive,
+                    batteryOptimizationIgnored = permSnapshot.batteryOptimizationIgnored,
+                    notificationPermissionGranted = permSnapshot.notificationPermissionGranted,
+                    isServiceConnected = permSnapshot.accessibilityHealth.serviceBoundAndConnected,
+                    isServiceOperational = permSnapshot.accessibilityHealth.serviceOperational,
+                    permissionSnapshot = permSnapshot,
+                    sessionSnapshot = session,
+                    deviceManagementMode = OxamDevicePolicyHelper.getManagementMode(ctx),
+                    uninstallLimitationNotice = OxamDevicePolicyHelper.getUninstallLimitationNotice(ctx),
+                    isProtectionActive = effectiveActive,
+                    elapsedProtectionSeconds = effectiveElapsed,
+                    isStrictLockActive = effectiveActive || snapshot.isFocusModeActive,
                     focusPresetMinutes = snapshot.focusPresetMinutes,
                     remainingFocusSeconds = snapshot.remainingFocusSeconds,
                     temporaryUnlockActive = snapshot.temporaryUnlockActive,
@@ -136,7 +135,7 @@ class OxamViewModel : ViewModel() {
                     selectedPlan = restoredPlan,
                     dailyLimitMinutes = snapshot.dailyLimitMinutes,
                     limitAlertsEnabled = snapshot.limitAlertsEnabled,
-                    accessibilityTooltipDismissed = snapshot.accessibilityTooltipDismissed || permStatus.accessibilityEnabled,
+                    accessibilityTooltipDismissed = snapshot.accessibilityTooltipDismissed || permSnapshot.accessibilityGranted,
                     dailySummaryAlreadyShownToday = snapshot.lastDailySummaryDateKey == todayKey,
                     isFocusModeActive = snapshot.isFocusModeActive,
                     focusModeDurationMinutes = snapshot.focusModeDurationMinutes,
@@ -188,71 +187,109 @@ class OxamViewModel : ViewModel() {
 
         val ctx = context.applicationContext ?: context
         appContext = ctx
-        val permStatus = OxamPermissionChecker.checkPermissions(ctx)
+        val permSnapshot = SmartPermissionManager.inspect(ctx)
         val current = _uiState.value
         val activePackages = current.apps.filter { it.isBlocked }.flatMap { it.packageNames }.toSet()
 
-        if (!current.isProtectionActive) {
-            if (!permStatus.accessibilityEnabled) {
-                protectionBaseSeconds = current.elapsedProtectionSeconds
-                protectionStartedWallClockMs = 0L
+        if (!current.isProtectionActive && !current.sessionSnapshot.isLiveSession) {
+            val started = ProtectionSessionManager.startSession(
+                context = ctx,
+                targetDurationSeconds = 0,
+                requireUsageAccess = false,
+                nowElapsedMs = nowElapsedMs,
+                nowWallClockMs = nowWallClockMs,
+                permissionOverride = permSnapshot
+            )
+
+            if (started.state == ProtectionSessionState.IDLE) {
+                val report = RecoveryManager.diagnoseAndRecover(
+                    context = ctx,
+                    reason = started.failureReason,
+                    nowElapsedMs = nowElapsedMs,
+                    nowWallClockMs = nowWallClockMs,
+                    permissionOverride = permSnapshot
+                )
                 _uiState.update {
                     it.copy(
-                        accessibilityGranted = false,
-                        usageAccessGranted = permStatus.usageAccessGranted,
-                        deviceAdminActive = permStatus.deviceAdminActive,
-                        batteryOptimizationIgnored = permStatus.batteryOptimizationIgnored,
+                        accessibilityGranted = permSnapshot.accessibilityGranted,
+                        usageAccessGranted = permSnapshot.usageAccessGranted,
+                        deviceAdminActive = permSnapshot.deviceAdminActive,
+                        batteryOptimizationIgnored = permSnapshot.batteryOptimizationIgnored,
+                        notificationPermissionGranted = permSnapshot.notificationPermissionGranted,
+                        isServiceConnected = permSnapshot.accessibilityHealth.serviceBoundAndConnected,
+                        isServiceOperational = permSnapshot.accessibilityHealth.serviceOperational,
+                        permissionSnapshot = permSnapshot,
+                        sessionSnapshot = started,
+                        recoveryReport = report,
+                        showRestrictedSettingsGuide = permSnapshot.restrictedSettingsSuspected,
                         isProtectionActive = false,
                         isStrictLockActive = false,
-                        protectionFeedbackMessage = "Enable Accessibility Service before activating protection."
+                        protectionFeedbackMessage = report.userExplanation
                     )
                 }
                 syncShieldConfig(persistToStore = false)
                 return
             }
 
-            protectionBaseSeconds = current.elapsedProtectionSeconds
-            protectionStartedWallClockMs = nowWallClockMs
+            val isActiveNow = started.state == ProtectionSessionState.ACTIVE
             OxamSecureStore.saveProtectionTimerState(
                 context = ctx,
-                isProtectionActive = true,
-                elapsedProtectionSeconds = protectionBaseSeconds,
+                isProtectionActive = isActiveNow,
+                elapsedProtectionSeconds = started.elapsedProtectionSeconds,
                 blockedPackages = activePackages,
                 nowMillis = nowWallClockMs
             )
             _uiState.update {
                 it.copy(
-                    accessibilityGranted = true,
-                    usageAccessGranted = permStatus.usageAccessGranted,
-                    deviceAdminActive = permStatus.deviceAdminActive,
-                    batteryOptimizationIgnored = permStatus.batteryOptimizationIgnored,
-                    isProtectionActive = true,
-                    isStrictLockActive = true,
+                    accessibilityGranted = permSnapshot.accessibilityGranted,
+                    usageAccessGranted = permSnapshot.usageAccessGranted,
+                    deviceAdminActive = permSnapshot.deviceAdminActive,
+                    batteryOptimizationIgnored = permSnapshot.batteryOptimizationIgnored,
+                    notificationPermissionGranted = permSnapshot.notificationPermissionGranted,
+                    isServiceConnected = permSnapshot.accessibilityHealth.serviceBoundAndConnected,
+                    isServiceOperational = permSnapshot.accessibilityHealth.serviceOperational,
+                    permissionSnapshot = permSnapshot,
+                    sessionSnapshot = started,
+                    isProtectionActive = isActiveNow,
+                    isStrictLockActive = isActiveNow,
                     temporaryUnlockActive = false,
-                    protectionFeedbackMessage = null
+                    showRestrictedSettingsGuide = false,
+                    protectionFeedbackMessage = if (started.state == ProtectionSessionState.PREPARING) {
+                        started.degradedReason
+                    } else {
+                        null
+                    }
                 )
             }
             syncShieldConfig(persistToStore = false)
         } else {
-            val latestElapsed = computeLiveElapsedSeconds(nowWallClockMs)
-            protectionBaseSeconds = latestElapsed
-            protectionStartedWallClockMs = 0L
+            val cancelled = ProtectionSessionManager.cancelSession(
+                context = ctx,
+                nowElapsedMs = nowElapsedMs,
+                nowWallClockMs = nowWallClockMs
+            )
+            val frozenElapsed = cancelled.elapsedProtectionSeconds
             OxamSecureStore.saveProtectionTimerState(
                 context = ctx,
                 isProtectionActive = false,
-                elapsedProtectionSeconds = latestElapsed,
+                elapsedProtectionSeconds = frozenElapsed,
                 blockedPackages = activePackages,
                 nowMillis = nowWallClockMs
             )
             _uiState.update {
                 it.copy(
-                    accessibilityGranted = permStatus.accessibilityEnabled,
-                    usageAccessGranted = permStatus.usageAccessGranted,
-                    deviceAdminActive = permStatus.deviceAdminActive,
-                    batteryOptimizationIgnored = permStatus.batteryOptimizationIgnored,
+                    accessibilityGranted = permSnapshot.accessibilityGranted,
+                    usageAccessGranted = permSnapshot.usageAccessGranted,
+                    deviceAdminActive = permSnapshot.deviceAdminActive,
+                    batteryOptimizationIgnored = permSnapshot.batteryOptimizationIgnored,
+                    notificationPermissionGranted = permSnapshot.notificationPermissionGranted,
+                    isServiceConnected = permSnapshot.accessibilityHealth.serviceBoundAndConnected,
+                    isServiceOperational = permSnapshot.accessibilityHealth.serviceOperational,
+                    permissionSnapshot = permSnapshot,
+                    sessionSnapshot = cancelled,
                     isProtectionActive = false,
-                    elapsedProtectionSeconds = latestElapsed,
-                    isStrictLockActive = false,
+                    elapsedProtectionSeconds = frozenElapsed,
+                    isStrictLockActive = it.isOverrideLocked,
                     protectionFeedbackMessage = null
                 )
             }
@@ -261,11 +298,10 @@ class OxamViewModel : ViewModel() {
     }
 
     fun resetProtectionTimer(context: Context) {
-        if (_uiState.value.isProtectionActive) return
+        if (_uiState.value.isProtectionActive || _uiState.value.sessionSnapshot.isLiveSession) return
         val ctx = context.applicationContext ?: context
         appContext = ctx
-        protectionBaseSeconds = 0
-        protectionStartedWallClockMs = 0L
+        val idle = ProtectionSessionManager.resetToIdle(ctx)
         val activePackages = _uiState.value.apps.filter { it.isBlocked }.flatMap { it.packageNames }.toSet()
         OxamSecureStore.saveProtectionTimerState(
             context = ctx,
@@ -275,6 +311,7 @@ class OxamViewModel : ViewModel() {
         )
         _uiState.update {
             it.copy(
+                sessionSnapshot = idle,
                 elapsedProtectionSeconds = 0,
                 protectionFeedbackMessage = null
             )
@@ -285,12 +322,71 @@ class OxamViewModel : ViewModel() {
         _uiState.update { it.copy(protectionFeedbackMessage = null) }
     }
 
-    private fun computeLiveElapsedSeconds(nowWallClockMs: Long): Int {
-        return if (protectionStartedWallClockMs > 0L) {
-            val extra = ((nowWallClockMs - protectionStartedWallClockMs) / 1000L).toInt().coerceAtLeast(0)
-            protectionBaseSeconds + extra
-        } else {
-            protectionBaseSeconds
+    fun openRestrictedSettingsGuide() {
+        _uiState.update { it.copy(showRestrictedSettingsGuide = true) }
+    }
+
+    fun dismissRestrictedSettingsGuide() {
+        _uiState.update { it.copy(showRestrictedSettingsGuide = false) }
+    }
+
+    fun runRecoveryCheck(context: Context) {
+        val ctx = context.applicationContext ?: context
+        appContext = ctx
+        val permSnapshot = SmartPermissionManager.inspect(ctx)
+        val report = RecoveryManager.diagnoseAndRecover(
+            context = ctx,
+            permissionOverride = permSnapshot
+        )
+        val session = ProtectionSessionManager.session.value
+        applySnapshotAndSession(ctx, permSnapshot, session)
+        _uiState.update { state ->
+            state.copy(
+                recoveryReport = report,
+                showRestrictedSettingsGuide = permSnapshot.restrictedSettingsSuspected &&
+                    !permSnapshot.accessibilityGranted,
+                protectionFeedbackMessage = if (report.outcome != RecoveryOutcome.RECOVERED) {
+                    report.userExplanation
+                } else {
+                    null
+                }
+            )
+        }
+    }
+
+    private fun observeSessionUpdates() {
+        viewModelScope.launch {
+            ProtectionSessionManager.session.collect { session ->
+                _uiState.update { state ->
+                    val active = session.state == ProtectionSessionState.ACTIVE && state.accessibilityGranted
+                    val nextElapsed = if (session.isLiveSession || session.elapsedProtectionSeconds > 0) {
+                        session.elapsedProtectionSeconds
+                    } else {
+                        state.elapsedProtectionSeconds
+                    }
+                    state.copy(
+                        sessionSnapshot = session,
+                        isProtectionActive = active,
+                        isStrictLockActive = active || state.isOverrideLocked,
+                        elapsedProtectionSeconds = nextElapsed,
+                        protectionFeedbackMessage = when (session.state) {
+                            ProtectionSessionState.DEGRADED,
+                            ProtectionSessionState.RECOVERING,
+                            ProtectionSessionState.PREPARING -> session.degradedReason ?: state.protectionFeedbackMessage
+                            ProtectionSessionState.ACTIVE -> null
+                            else -> state.protectionFeedbackMessage
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun observeRecoveryReports() {
+        viewModelScope.launch {
+            RecoveryManager.lastReport.collect { report ->
+                _uiState.update { it.copy(recoveryReport = report) }
+            }
         }
     }
 
@@ -319,6 +415,7 @@ class OxamViewModel : ViewModel() {
 
                     state.copy(
                         isServiceConnected = telemetry.isServiceConnected,
+                        isServiceOperational = telemetry.isServiceOperational,
                         deviceAdminActive = state.deviceAdminActive || telemetry.isDeviceAdminActive,
                         antiBypassInterceptCount = maxOf(state.antiBypassInterceptCount, telemetry.antiBypassTriggersCount),
                         lastBootRestoredAtMillis = maxOf(state.lastBootRestoredAtMillis, telemetry.lastBootRestoredAtMillis),
@@ -406,15 +503,17 @@ class OxamViewModel : ViewModel() {
         focusTimerJob = viewModelScope.launch {
             while (true) {
                 delay(1000L)
-                val now = System.currentTimeMillis()
+                val ctx = appContext
+                val sessionSnapshot = if (ctx != null && ProtectionSessionManager.session.value.isLiveSession) {
+                    ProtectionSessionManager.tick(ctx)
+                } else {
+                    ProtectionSessionManager.session.value
+                }
+
                 var completedFocusModeNow = false
                 _uiState.update { state ->
-                    val nextElapsed = if (state.isProtectionActive && state.accessibilityGranted) {
-                        if (protectionStartedWallClockMs > 0L) {
-                            computeLiveElapsedSeconds(now)
-                        } else {
-                            state.elapsedProtectionSeconds + 1
-                        }
+                    val nextElapsed = if (sessionSnapshot.state == ProtectionSessionState.ACTIVE) {
+                        sessionSnapshot.elapsedProtectionSeconds
                     } else {
                         state.elapsedProtectionSeconds
                     }
@@ -441,6 +540,7 @@ class OxamViewModel : ViewModel() {
                         nextFocusModeActive = false
                     }
                     state.copy(
+                        sessionSnapshot = sessionSnapshot,
                         elapsedProtectionSeconds = nextElapsed,
                         remainingFocusSeconds = nextStrictSeconds,
                         isFocusModeActive = nextFocusModeActive,
@@ -457,46 +557,95 @@ class OxamViewModel : ViewModel() {
     fun refreshSystemPermissions(context: Context) {
         val ctx = context.applicationContext ?: context
         appContext = ctx
-        val status = OxamPermissionChecker.checkPermissions(ctx)
-        val usageMap = if (status.usageAccessGranted) {
+        val permSnapshot = SmartPermissionManager.inspect(ctx)
+        val usageMap = if (permSnapshot.usageAccessGranted) {
             OxamPermissionChecker.queryTodayTargetUsageMinutes(ctx)
         } else {
             emptyMap()
         }
-        OxamShieldRepository.setDeviceAdminActive(status.deviceAdminActive)
+        OxamShieldRepository.setDeviceAdminActive(permSnapshot.deviceAdminActive)
 
-        var pausedDueToRevocation = false
-        _uiState.update { state ->
-            val shouldPause = state.isProtectionActive && !status.accessibilityEnabled
-            if (shouldPause) {
-                pausedDueToRevocation = true
-                val latestElapsed = computeLiveElapsedSeconds(System.currentTimeMillis())
-                protectionBaseSeconds = latestElapsed
-                protectionStartedWallClockMs = 0L
+        var sessionChanged = false
+        val currentSession = ProtectionSessionManager.session.value
+        if (currentSession.isLiveSession) {
+            if (!permSnapshot.accessibilityGranted || permSnapshot.accessibilityHealth.disconnectedUnexpectedly) {
+                RecoveryManager.diagnoseAndRecover(
+                    context = ctx,
+                    permissionOverride = permSnapshot
+                )
+                sessionChanged = true
+            } else if ((currentSession.state == ProtectionSessionState.PREPARING ||
+                    currentSession.state == ProtectionSessionState.DEGRADED ||
+                    currentSession.state == ProtectionSessionState.RECOVERING) &&
+                permSnapshot.accessibilityHealth.serviceOperational
+            ) {
+                ProtectionSessionManager.onAccessibilityServiceConnected(ctx)
+                sessionChanged = true
             }
+        }
+
+        applySnapshotAndSession(
+            ctx = ctx,
+            permSnapshot = permSnapshot,
+            session = ProtectionSessionManager.session.value,
+            usageMap = usageMap
+        )
+
+        if (sessionChanged) {
+            syncShieldConfig(persistToStore = true)
+        }
+    }
+
+    private fun applySnapshotAndSession(
+        ctx: Context,
+        permSnapshot: com.example.permission.PermissionSnapshot,
+        session: ProtectionSessionSnapshot,
+        usageMap: Map<String, Int> = emptyMap()
+    ) {
+        val active = session.state == ProtectionSessionState.ACTIVE && permSnapshot.accessibilityGranted
+        _uiState.update { state ->
             state.copy(
-                accessibilityGranted = status.accessibilityEnabled,
-                usageAccessGranted = status.usageAccessGranted,
-                deviceAdminActive = status.deviceAdminActive,
-                batteryOptimizationIgnored = status.batteryOptimizationIgnored,
-                notificationPermissionGranted = status.notificationPermissionGranted,
-                isProtectionActive = if (shouldPause) false else state.isProtectionActive,
-                isStrictLockActive = if (shouldPause) false else state.isStrictLockActive,
-                elapsedProtectionSeconds = if (shouldPause) protectionBaseSeconds else state.elapsedProtectionSeconds,
-                protectionFeedbackMessage = if (shouldPause) {
-                    "Accessibility permission was turned off. Protection paused."
+                isAuthChecking = false,
+                accessibilityGranted = permSnapshot.accessibilityGranted,
+                usageAccessGranted = permSnapshot.usageAccessGranted,
+                deviceAdminActive = permSnapshot.deviceAdminActive,
+                batteryOptimizationIgnored = permSnapshot.batteryOptimizationIgnored,
+                notificationPermissionGranted = permSnapshot.notificationPermissionGranted,
+                isServiceConnected = permSnapshot.accessibilityHealth.serviceBoundAndConnected,
+                isServiceOperational = permSnapshot.accessibilityHealth.serviceOperational,
+                permissionSnapshot = permSnapshot,
+                sessionSnapshot = session,
+                deviceManagementMode = OxamDevicePolicyHelper.getManagementMode(ctx),
+                uninstallLimitationNotice = OxamDevicePolicyHelper.getUninstallLimitationNotice(ctx),
+                isProtectionActive = active,
+                isStrictLockActive = active || state.isOverrideLocked,
+                elapsedProtectionSeconds = if (session.isLiveSession || session.elapsedProtectionSeconds > 0) {
+                    session.elapsedProtectionSeconds
                 } else {
-                    state.protectionFeedbackMessage
+                    state.elapsedProtectionSeconds
                 },
-                accessibilityTooltipDismissed = state.accessibilityTooltipDismissed || status.accessibilityEnabled,
-                apps = state.apps.map { app ->
-                    val realMinutes = app.packageNames.sumOf { usageMap[it] ?: 0 }
-                    app.copy(liveUsageMinutes = realMinutes)
+                showRestrictedSettingsGuide = if (permSnapshot.accessibilityGranted) {
+                    false
+                } else {
+                    state.showRestrictedSettingsGuide
+                },
+                protectionFeedbackMessage = when {
+                    session.state == ProtectionSessionState.DEGRADED ||
+                        session.state == ProtectionSessionState.RECOVERING ||
+                        session.state == ProtectionSessionState.PREPARING -> session.degradedReason
+                    active -> null
+                    else -> state.protectionFeedbackMessage
+                },
+                accessibilityTooltipDismissed = state.accessibilityTooltipDismissed || permSnapshot.accessibilityGranted,
+                apps = if (usageMap.isEmpty()) {
+                    state.apps
+                } else {
+                    state.apps.map { app ->
+                        val realMinutes = app.packageNames.sumOf { usageMap[it] ?: 0 }
+                        app.copy(liveUsageMinutes = realMinutes)
+                    }
                 }
             )
-        }
-        if (pausedDueToRevocation) {
-            syncShieldConfig(persistToStore = true)
         }
     }
 
@@ -669,12 +818,20 @@ class OxamViewModel : ViewModel() {
         OxamPermissionChecker.openAccessibilitySettings(context)
     }
 
+    fun openAppInfoForRestrictedSettings(context: Context) {
+        OxamPermissionChecker.openAppDetailsForRestrictedSettings(context)
+    }
+
     fun openUsageAccessSettings(context: Context) {
         OxamPermissionChecker.openUsageAccessSettings(context)
     }
 
     fun openBatteryOptimizationSettings(context: Context) {
         OxamPermissionChecker.openBatteryOptimizationSettings(context)
+    }
+
+    fun openOemBackgroundSettings(context: Context) {
+        OxamPermissionChecker.openOemBackgroundSettings(context)
     }
 
     fun buildDeviceAdminIntent(context: Context): Intent {
@@ -873,21 +1030,24 @@ class OxamViewModel : ViewModel() {
         appContext = ctx
         cooldownTimerJob?.cancel()
         tempUnlockTimerJob?.cancel()
-        protectionBaseSeconds = 0
-        protectionStartedWallClockMs = 0L
 
         viewModelScope.launch {
-            val perms = OxamPermissionChecker.checkPermissions(ctx)
+            ProtectionSessionManager.resetToIdle(ctx)
+            val permSnapshot = SmartPermissionManager.inspect(ctx)
             _uiState.update {
                 OxamUiState(
                     isAuthChecking = false,
                     isAuthenticated = false,
-                    accessibilityGranted = perms.accessibilityEnabled,
-                    usageAccessGranted = perms.usageAccessGranted,
-                    deviceAdminActive = perms.deviceAdminActive,
-                    batteryOptimizationIgnored = perms.batteryOptimizationIgnored,
-                    notificationPermissionGranted = perms.notificationPermissionGranted,
+                    accessibilityGranted = permSnapshot.accessibilityGranted,
+                    usageAccessGranted = permSnapshot.usageAccessGranted,
+                    deviceAdminActive = permSnapshot.deviceAdminActive,
+                    batteryOptimizationIgnored = permSnapshot.batteryOptimizationIgnored,
+                    notificationPermissionGranted = permSnapshot.notificationPermissionGranted,
                     isServiceConnected = it.isServiceConnected,
+                    isServiceOperational = it.isServiceOperational,
+                    permissionSnapshot = permSnapshot,
+                    deviceManagementMode = OxamDevicePolicyHelper.getManagementMode(ctx),
+                    uninstallLimitationNotice = OxamDevicePolicyHelper.getUninstallLimitationNotice(ctx),
                     apps = defaultBlockedApps()
                 )
             }

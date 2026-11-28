@@ -68,6 +68,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.model.BlockedApp
 import com.example.model.OxamUiState
+import com.example.session.ProtectionSessionState
 import com.example.ui.components.ClayButton
 import com.example.ui.components.ClayCard
 import com.example.ui.components.ClayProtectionToggle
@@ -99,7 +100,10 @@ fun HomeDashboardScreen(
     onOpenUsageAccessSettings: () -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
     buildDeviceAdminIntent: () -> Intent,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onOpenAppInfoForRestrictedSettings: () -> Unit = {},
+    onOpenOemBackgroundSettings: () -> Unit = {},
+    onRunRecoveryCheck: () -> Unit = {}
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalHapticFeedbackManager.current
@@ -123,6 +127,10 @@ fun HomeDashboardScreen(
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
+
+    val isPreparing = uiState.sessionState == ProtectionSessionState.PREPARING
+    val isDegraded = uiState.sessionState == ProtectionSessionState.DEGRADED
+    val isRecovering = uiState.sessionState == ProtectionSessionState.RECOVERING
 
     OxamScreenFrame {
         Column(
@@ -208,19 +216,24 @@ fun HomeDashboardScreen(
                         color = MavlyDeepSlate
                     )
                     Text(
-                        text = if (uiState.isProtectionActive) {
-                            stringResource(id = R.string.focus_subtitle_on)
-                        } else {
-                            stringResource(id = R.string.focus_subtitle_off)
+                        text = when {
+                            uiState.isProtectionActive -> stringResource(id = R.string.focus_subtitle_on)
+                            isPreparing -> "Connecting protection service..."
+                            isDegraded || isRecovering -> "Protection interrupted — action required."
+                            else -> stringResource(id = R.string.focus_subtitle_off)
                         },
                         style = MaterialTheme.typography.bodyLarge,
-                        color = if (uiState.isProtectionActive) MavlySignatureRed else MavlyCoolGray,
-                        fontWeight = if (uiState.isProtectionActive) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (uiState.isProtectionActive || isDegraded || isRecovering) {
+                            MavlySignatureRed
+                        } else {
+                            MavlyCoolGray
+                        },
+                        fontWeight = if (uiState.isProtectionActive || isDegraded) FontWeight.SemiBold else FontWeight.Normal,
                         modifier = Modifier.testTag("focus_state_subtitle")
                     )
                 }
 
-                // Inline warning if Accessibility is missing/revoked when attempting to activate protection
+                // Inline warning if Accessibility is missing/revoked, restricted, or session degraded
                 AnimatedVisibility(visible = !uiState.protectionFeedbackMessage.isNullOrBlank()) {
                     ClayCard(
                         modifier = Modifier
@@ -231,31 +244,55 @@ fun HomeDashboardScreen(
                         borderColor = MavlySignatureRedBorder,
                         shadowColor = MavlySignatureRed.copy(alpha = 0.08f)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
-                                contentDescription = null,
-                                tint = MavlySignatureRed,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = uiState.protectionFeedbackMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MavlyDeepSlate,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = onOpenPermissionsSetup) {
-                                Text(
-                                    text = "Fix",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MavlySignatureRed
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = MavlySignatureRed,
+                                    modifier = Modifier.size(20.dp)
                                 )
+                                Text(
+                                    text = uiState.protectionFeedbackMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MavlyDeepSlate,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    if (isDegraded || isRecovering) {
+                                        onRunRecoveryCheck()
+                                    } else {
+                                        onOpenPermissionsSetup()
+                                    }
+                                }) {
+                                    Text(
+                                        text = if (isDegraded || isRecovering) "Recover" else "Fix",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MavlySignatureRed
+                                    )
+                                }
+                            }
+                            if (uiState.permissionSnapshot?.restrictedSettingsSuspected == true) {
+                                TextButton(
+                                    onClick = onOpenAppInfoForRestrictedSettings,
+                                    modifier = Modifier.testTag("dashboard_open_app_info_button")
+                                ) {
+                                    Text(
+                                        text = "Open App Info → Allow restricted settings",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MavlySignatureRed,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
@@ -277,7 +314,7 @@ fun HomeDashboardScreen(
                         .fillMaxWidth()
                         .testTag("protection_timer_card"),
                     cornerRadius = 32.dp,
-                    borderColor = if (uiState.isProtectionActive) MavlySignatureRedBorder else MavlySoftBorder
+                    borderColor = if (uiState.isProtectionActive || isDegraded) MavlySignatureRedBorder else MavlySoftBorder
                 ) {
                     Column(
                         modifier = Modifier
@@ -289,11 +326,18 @@ fun HomeDashboardScreen(
                         OxamStatusPill(
                             label = when {
                                 uiState.isProtectionActive -> "ACTIVE SESSION"
+                                isPreparing -> "STARTING SERVICE"
+                                isRecovering -> "RECOVERING (${uiState.sessionSnapshot.recoveryAttempts}/3)"
+                                isDegraded -> "DEGRADED"
                                 uiState.elapsedProtectionSeconds > 0 -> "PAUSED"
                                 else -> "READY"
                             },
-                            accentColor = if (uiState.isProtectionActive) MavlySignatureRed else MavlyCoolGray,
-                            showDot = uiState.isProtectionActive
+                            accentColor = if (uiState.isProtectionActive || isDegraded || isRecovering) {
+                                MavlySignatureRed
+                            } else {
+                                MavlyCoolGray
+                            },
+                            showDot = uiState.isProtectionActive || isDegraded || isRecovering
                         )
 
                         Text(
@@ -310,17 +354,21 @@ fun HomeDashboardScreen(
                         )
 
                         Text(
-                            text = if (uiState.isProtectionActive) {
-                                "Elapsed focus protection time"
-                            } else {
-                                "Timer runs only while protection is active"
+                            text = when {
+                                uiState.isProtectionActive -> "Elapsed focus protection time"
+                                isPreparing -> "Waiting for Android Accessibility Service bind"
+                                isDegraded -> "Timer paused cleanly while service is offline"
+                                else -> "Timer runs only while protection is active"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MavlyCoolGray,
                             textAlign = TextAlign.Center
                         )
 
-                        if (!uiState.isProtectionActive && uiState.elapsedProtectionSeconds > 0) {
+                        if (!uiState.isProtectionActive &&
+                            !uiState.sessionSnapshot.isLiveSession &&
+                            uiState.elapsedProtectionSeconds > 0
+                        ) {
                             TextButton(
                                 onClick = {
                                     haptics.triggerStepTick()
@@ -366,8 +414,14 @@ fun HomeDashboardScreen(
 
                         SummaryMetricRow(
                             label = "Protection Status",
-                            value = if (uiState.isProtectionActive) "Active" else "Paused",
-                            highlight = uiState.isProtectionActive
+                            value = when {
+                                uiState.isProtectionActive -> "Active"
+                                isPreparing -> "Starting"
+                                isRecovering -> "Recovering"
+                                isDegraded -> "Degraded"
+                                else -> "Paused"
+                            },
+                            highlight = uiState.isProtectionActive || isDegraded
                         )
 
                         HorizontalDivider(color = MavlySoftBorder)
@@ -441,6 +495,14 @@ fun HomeDashboardScreen(
                 onOpenBatteryOptimizationSettings = {
                     showSettingsSheet = false
                     onOpenBatteryOptimizationSettings()
+                },
+                onOpenAppInfoForRestrictedSettings = {
+                    showSettingsSheet = false
+                    onOpenAppInfoForRestrictedSettings()
+                },
+                onOpenOemBackgroundSettings = {
+                    showSettingsSheet = false
+                    onOpenOemBackgroundSettings()
                 },
                 onLaunchDeviceAdmin = {
                     runCatching { deviceAdminLauncher.launch(buildDeviceAdminIntent()) }
@@ -556,14 +618,18 @@ private fun MinimalSettingsSheetContent(
     onOpenAccessibilitySettings: () -> Unit,
     onOpenUsageAccessSettings: () -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
+    onOpenAppInfoForRestrictedSettings: () -> Unit,
+    onOpenOemBackgroundSettings: () -> Unit,
     onLaunchDeviceAdmin: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val haptics = LocalHapticFeedbackManager.current
+    val snapshot = uiState.permissionSnapshot
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -634,6 +700,50 @@ private fun MinimalSettingsSheetContent(
                 SettingsPermRow("Usage Access", uiState.usageAccessGranted, onOpenUsageAccessSettings)
                 SettingsPermRow("Device Admin", uiState.deviceAdminActive, onLaunchDeviceAdmin)
                 SettingsPermRow("Battery Exclusion", uiState.batteryOptimizationIgnored, onOpenBatteryOptimizationSettings)
+                SettingsPermRow("App Info (Restricted Settings)", !snapshot?.restrictedSettingsSuspected.let { it == true }, onOpenAppInfoForRestrictedSettings)
+                if (snapshot?.oemGuidance?.autostartSupported == true) {
+                    SettingsPermRow("${snapshot.oemFamily.displayName} Background", false, onOpenOemBackgroundSettings)
+                }
+            }
+        }
+
+        ClayCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_diagnostics_card"),
+            cornerRadius = 24.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "PROTECTION DIAGNOSTICS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MavlyCoolGray
+                )
+                DiagnosticRow("Android Version", snapshot?.androidVersionLabel ?: "Android")
+                DiagnosticRow("Device OEM", snapshot?.oemFamily?.displayName ?: "Standard Android")
+                DiagnosticRow("Install Origin", snapshot?.installOrigin?.displayLabel ?: "Verified")
+                DiagnosticRow(
+                    "Service Health",
+                    when {
+                        uiState.isServiceOperational -> "Bound & Operational"
+                        uiState.isServiceConnected -> "Connected (Idle)"
+                        uiState.accessibilityGranted -> "Enabled (Not Bound)"
+                        else -> "Disabled"
+                    }
+                )
+                DiagnosticRow("Management Mode", uiState.deviceManagementMode.label)
+                if (uiState.uninstallLimitationNotice.isNotBlank()) {
+                    Text(
+                        text = uiState.uninstallLimitationNotice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MavlyCoolGray
+                    )
+                }
             }
         }
 
@@ -659,6 +769,27 @@ private fun MinimalSettingsSheetContent(
                 fontWeight = FontWeight.Bold
             )
         }
+    }
+}
+
+@Composable
+private fun DiagnosticRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MavlyCoolGray
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall,
+            color = MavlyDeepSlate,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 

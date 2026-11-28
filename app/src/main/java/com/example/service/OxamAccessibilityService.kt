@@ -3,36 +3,43 @@ package com.example.service
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.StrictLockBlockActivity
 import com.example.security.OxamSecureStore
+import com.example.session.FailureReason
+import com.example.session.ProtectionSessionManager
+import com.example.session.RecoveryManager
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Core reel/shorts blocking engine and multi-layer anti-bypass monitor.
  *
- * Responsibilities:
- * 1. Scans active window nodes ([AccessibilityNodeInfo]) for target short-form video interfaces
- *    (Reels, Shorts, Spotlight, TikTok).
- * 2. Intercepts System Settings, Device Admin revocation, and Package Installer uninstall flows
- *    targeting Oxam during Strict Lock.
- * 3. Intercepts Notification Shade / Quick Settings (`com.android.systemui`) tamper attempts
- *    (Wi-Fi, Mobile Data, Airplane Mode, Settings shortcuts) while Strict Lock is active.
- * 4. Restores persisted encrypted state from [OxamSecureStore] immediately upon binding.
+ * Hardened for Android 9 (API 28) through Android 17 (API 37):
+ * 1. Pre-filters package names and throttles noisy content events BEFORE querying `rootInActiveWindow`.
+ * 2. Recycles child [AccessibilityNodeInfo] instances on API < 34 to prevent Binder/memory leaks.
+ * 3. Publishes honest operational telemetry and heartbeats to [OxamShieldRepository] & [ProtectionSessionManager].
+ * 4. Notifies [RecoveryManager] on unexpected [onUnbind] or [onDestroy] while a live session is active.
  */
 class OxamAccessibilityService : AccessibilityService() {
 
     private var lastBlockTimestamp = 0L
     private var lastAntiBypassTimestamp = 0L
     private var lastShadeCollapseTimestamp = 0L
+    private val lastContentScanByPackage = ConcurrentHashMap<String, Long>()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         OxamSecureStore.restoreIntoRepository(applicationContext)
-        OxamShieldRepository.setServiceConnected(true)
+        OxamShieldRepository.setServiceConnected(
+            connected = true,
+            operational = true
+        )
         OxamShieldRepository.setDeviceAdminActive(
             OxamDevicePolicyHelper.isDeviceAdminActive(applicationContext)
         )
+        ProtectionSessionManager.onAccessibilityServiceConnected(applicationContext)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -42,9 +49,20 @@ class OxamAccessibilityService : AccessibilityService() {
         // Never block Oxam's own UI
         if (pkg == packageName) return
 
+        val nowElapsed = SystemClock.elapsedRealtime()
+        OxamShieldRepository.recordServiceHeartbeat(nowElapsed)
+
         val config = OxamShieldRepository.config.value
         val isFocusEnforced = config.isFocusModeActive && config.focusModeSecondsRemaining > 0
         val isStrictEnforced = isFocusEnforced || (config.isStrictLockActive && !config.temporaryUnlockActive)
+        val isTargetBlockedApp = pkg in config.blockedPackages
+        val isSystemUiWatch = isStrictEnforced && pkg == SYSTEM_UI_PACKAGE
+        val isSettingsWatch = isStrictEnforced && pkg in SETTINGS_AND_INSTALLER_PACKAGES
+
+        // Fast-exit before touching Binder/rootInActiveWindow for unrelated packages
+        if (!isTargetBlockedApp && !isSystemUiWatch && !isSettingsWatch) {
+            return
+        }
 
         // 0. Focus Mode Full-App Lockout (all blocked apps are strictly inaccessible until timer completes)
         if (shouldBlockEntireAppInFocusMode(config, pkg)) {
@@ -52,10 +70,19 @@ class OxamAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Throttle high-frequency TYPE_WINDOW_CONTENT_CHANGED scans while never delaying window switches
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            val prev = lastContentScanByPackage[pkg] ?: 0L
+            if (nowElapsed - prev < CONTENT_EVENT_THROTTLE_MS) {
+                return
+            }
+            lastContentScanByPackage[pkg] = nowElapsed
+        }
+
         val rootNode = rootInActiveWindow ?: event.source ?: return
 
         // 1. Notification Shade & Quick Settings Tamper Interception (com.android.systemui)
-        if (isStrictEnforced && pkg == SYSTEM_UI_PACKAGE) {
+        if (isSystemUiWatch) {
             if (detectQuickSettingsTamper(rootNode)) {
                 triggerNotificationShadeCollapse()
                 return
@@ -63,7 +90,7 @@ class OxamAccessibilityService : AccessibilityService() {
         }
 
         // 2. Settings, Device Admin Deactivation & Uninstall Anti-Bypass Guard
-        if (isStrictEnforced && pkg in SETTINGS_AND_INSTALLER_PACKAGES) {
+        if (isSettingsWatch) {
             if (detectBypassAttempt(rootNode, pkg)) {
                 triggerAntiBypassIntercept(
                     reason = if (isFocusEnforced) {
@@ -79,7 +106,7 @@ class OxamAccessibilityService : AccessibilityService() {
 
         // 3. Reel / Shorts Blocking Engine
         if (config.temporaryUnlockActive) return
-        if (pkg !in config.blockedPackages) return
+        if (!isTargetBlockedApp) return
 
         val matchedReason = detectShortFormVideoInterface(rootNode, pkg)
         if (matchedReason != null) {
@@ -88,16 +115,44 @@ class OxamAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        // Required AccessibilityService callback
+        OxamShieldRepository.setServiceConnected(
+            connected = true,
+            operational = false,
+            disconnectReason = "Accessibility service interrupted by system"
+        )
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        OxamShieldRepository.setServiceConnected(false)
+        val hadLiveSession = ProtectionSessionManager.session.value.isLiveSession
+        OxamShieldRepository.setServiceConnected(
+            connected = false,
+            operational = false,
+            disconnectReason = "Accessibility service unbound",
+            unexpected = hadLiveSession
+        )
+        if (hadLiveSession) {
+            RecoveryManager.diagnoseAndRecover(
+                context = applicationContext,
+                reason = FailureReason.ACCESSIBILITY_DISCONNECTED
+            )
+        }
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        OxamShieldRepository.setServiceConnected(false)
+        val hadLiveSession = ProtectionSessionManager.session.value.isLiveSession
+        OxamShieldRepository.setServiceConnected(
+            connected = false,
+            operational = false,
+            disconnectReason = "Accessibility service destroyed",
+            unexpected = hadLiveSession
+        )
+        if (hadLiveSession) {
+            ProtectionSessionManager.markDegraded(
+                context = applicationContext,
+                reason = FailureReason.ACCESSIBILITY_DISCONNECTED
+            )
+        }
         super.onDestroy()
     }
 
@@ -198,10 +253,6 @@ class OxamAccessibilityService : AccessibilityService() {
         val isClickable: Boolean
     )
 
-    /**
-     * Detects expanded Quick Settings panels or network/settings tiles inside `com.android.systemui`
-     * while Strict Lock is active, avoiding false positives on regular notification text.
-     */
     internal fun detectQuickSettingsTamper(rootNode: AccessibilityNodeInfo): Boolean {
         val snapshots = mutableListOf<SystemUiNodeSnapshot>()
         scanNodes(rootNode, depth = 0) { node ->
@@ -249,10 +300,6 @@ class OxamAccessibilityService : AccessibilityService() {
         return false
     }
 
-    /**
-     * Walks the [AccessibilityNodeInfo] tree safely (bounded depth) to detect short-form video players
-     * or selected Reels/Shorts/Spotlight tabs.
-     */
     internal fun detectShortFormVideoInterface(
         rootNode: AccessibilityNodeInfo,
         pkg: String
@@ -304,10 +351,6 @@ class OxamAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * Scans Settings, Device Admin screens, & Package Installer screens for references to Oxam
-     * combined with tamper/disable/uninstall keywords while Strict Lock is running.
-     */
     internal fun detectBypassAttempt(
         rootNode: AccessibilityNodeInfo,
         pkg: String
@@ -354,6 +397,10 @@ class OxamAccessibilityService : AccessibilityService() {
         for (i in 0 until count) {
             val child = node.getChild(i) ?: continue
             val childMatch = scanNodes(child, depth + 1, maxDepth, predicate)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                @Suppress("DEPRECATION")
+                runCatching { child.recycle() }
+            }
             if (childMatch != null) return childMatch
         }
         return null
@@ -364,6 +411,7 @@ class OxamAccessibilityService : AccessibilityService() {
         private const val BLOCK_DEBOUNCE_MS = 900L
         private const val ANTIBYPASS_DEBOUNCE_MS = 1200L
         private const val SHADE_COLLAPSE_DEBOUNCE_MS = 850L
+        private const val CONTENT_EVENT_THROTTLE_MS = 150L
 
         private val INSTALLER_PACKAGES = setOf(
             "com.google.android.packageinstaller",

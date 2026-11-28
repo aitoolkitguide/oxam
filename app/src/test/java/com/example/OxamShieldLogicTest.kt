@@ -17,14 +17,15 @@ import com.example.service.OxamDevicePolicyHelper
 import com.example.service.OxamNotificationHelper
 import com.example.service.OxamShieldRepository
 import com.example.service.ShieldEngineConfig
+import com.example.session.ProtectionSessionManager
+import com.example.session.ProtectionSessionState
+import com.example.session.RecoveryManager
 import com.example.ui.haptics.HapticFeedbackManager
 import com.example.ui.haptics.OxamHapticType
 import com.example.viewmodel.OxamViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -54,11 +55,17 @@ class OxamShieldLogicTest {
         Dispatchers.setMain(testDispatcher)
         context = ApplicationProvider.getApplicationContext()
         OxamSecureStore.clearForTesting(context)
+        ProtectionSessionManager.resetForTesting()
+        RecoveryManager.resetForTesting()
+        OxamShieldRepository.resetTelemetryForTesting()
     }
 
     @After
     fun tearDown() {
         OxamSecureStore.clearForTesting(context)
+        ProtectionSessionManager.resetForTesting()
+        RecoveryManager.resetForTesting()
+        OxamShieldRepository.resetTelemetryForTesting()
         Dispatchers.resetMain()
     }
 
@@ -316,7 +323,7 @@ class OxamShieldLogicTest {
     }
 
     @Test
-    fun `ViewModel enforces Accessibility permission before Protection ON and pauses if revoked`() = runTest {
+    fun `ViewModel enforces Accessibility permission and operational service before ACTIVE and degrades if revoked`() = runTest {
         val viewModel = OxamViewModel()
         setAccessibilityEnabledInShadow(false)
         viewModel.initializeSession(context)
@@ -325,19 +332,31 @@ class OxamShieldLogicTest {
         // Attempting to turn ON protection without Accessibility must fail cleanly
         viewModel.toggleProtection(context, nowElapsedMs = 1000L, nowWallClockMs = 10_000L)
         assertFalse(viewModel.uiState.value.isProtectionActive)
+        assertEquals(ProtectionSessionState.IDLE, viewModel.uiState.value.sessionState)
         assertNotNull(viewModel.uiState.value.protectionFeedbackMessage)
 
-        // Grant Accessibility and toggle ON
+        // Accessibility setting enabled, but service not yet bound -> honest PREPARING state (not ACTIVE)
         setAccessibilityEnabledInShadow(true)
         viewModel.toggleProtection(context, nowElapsedMs = 2000L, nowWallClockMs = 20_000L)
+        assertEquals(ProtectionSessionState.PREPARING, viewModel.uiState.value.sessionState)
+        assertFalse(viewModel.uiState.value.isProtectionActive)
+
+        // Once AccessibilityService connects and reports operational -> promotes to ACTIVE
+        OxamShieldRepository.setServiceConnected(connected = true, operational = true)
+        ProtectionSessionManager.onAccessibilityServiceConnected(context, nowElapsedMs = 2100L, nowWallClockMs = 20_100L)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(ProtectionSessionState.ACTIVE, viewModel.uiState.value.sessionState)
         assertTrue(viewModel.uiState.value.isProtectionActive)
         assertTrue(OxamShieldRepository.config.value.isStrictLockActive)
         assertNull(viewModel.uiState.value.protectionFeedbackMessage)
 
-        // Revoking Accessibility while active automatically pauses protection
+        // Revoking Accessibility while active transitions session honestly to DEGRADED and pauses protection
         setAccessibilityEnabledInShadow(false)
+        OxamShieldRepository.setServiceConnected(connected = false, operational = false, unexpected = true)
         viewModel.refreshSystemPermissions(context)
+        testDispatcher.scheduler.runCurrent()
         assertFalse(viewModel.uiState.value.isProtectionActive)
+        assertEquals(ProtectionSessionState.DEGRADED, viewModel.uiState.value.sessionState)
         assertFalse(OxamShieldRepository.config.value.isStrictLockActive)
         assertNotNull(viewModel.uiState.value.protectionFeedbackMessage)
     }

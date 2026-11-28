@@ -2,10 +2,14 @@ package com.example.security
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.UserManager
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.example.service.OxamShieldRepository
 import com.example.service.ShieldEngineConfig
+import com.example.session.FailureReason
+import com.example.session.ProtectionSessionSnapshot
+import com.example.session.ProtectionSessionState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -82,10 +86,61 @@ object OxamSecureStore {
     private const val KEY_FOCUS_MODE_DURATION_MINS = "focus_mode_duration_minutes"
     private const val KEY_FOCUS_MODE_END_MS = "focus_mode_end_wall_clock_ms"
 
+    // Session Engine & Permission Diagnostics Keys
+    private const val KEY_PERM_REQUESTED_PREFIX = "perm_requested_"
+    private const val KEY_SESSION_ID = "session_id"
+    private const val KEY_SESSION_STATE = "session_state"
+    private const val KEY_SESSION_STARTED_WALL_MS = "session_started_wall_ms"
+    private const val KEY_SESSION_STARTED_ELAPSED_MS = "session_started_elapsed_ms"
+    private const val KEY_SESSION_TARGET_DURATION_SECS = "session_target_duration_secs"
+    private const val KEY_SESSION_TARGET_END_WALL_MS = "session_target_end_wall_ms"
+    private const val KEY_SESSION_TARGET_END_ELAPSED_MS = "session_target_end_elapsed_ms"
+    private const val KEY_SESSION_ACCUMULATED_ACTIVE_SECS = "session_accumulated_active_secs"
+    private const val KEY_SESSION_BOOT_COUNT = "session_boot_count"
+    private const val KEY_SESSION_DEGRADED_REASON = "session_degraded_reason"
+    private const val KEY_SESSION_FAILURE_REASON = "session_failure_reason"
+    private const val KEY_SESSION_RECOVERY_ATTEMPTS = "session_recovery_attempts"
+    private const val KEY_SESSION_UPDATED_WALL_MS = "session_updated_wall_ms"
+    private const val DIRECT_BOOT_PREFS_NAME = "oxam_direct_boot_state"
+
     @Volatile
     private var cachedPrefs: SharedPreferences? = null
 
+    fun isUserUnlocked(context: Context): Boolean {
+        val um = context.getSystemService(Context.USER_SERVICE) as? UserManager ?: return true
+        return runCatching { um.isUserUnlocked }.getOrDefault(true)
+    }
+
+    @Synchronized
+    fun markDirectBootPendingRestore(context: Context, timestampMillis: Long) {
+        runCatching {
+            val dpCtx = context.createDeviceProtectedStorageContext()
+            dpCtx.getSharedPreferences(DIRECT_BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("pending_boot_restore", true)
+                .putLong("locked_boot_ts", timestampMillis)
+                .apply()
+        }
+    }
+
+    @Synchronized
+    fun consumeDirectBootPendingRestore(context: Context): Boolean {
+        return runCatching {
+            val dpCtx = context.createDeviceProtectedStorageContext()
+            val prefs = dpCtx.getSharedPreferences(DIRECT_BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+            val pending = prefs.getBoolean("pending_boot_restore", false)
+            if (pending) {
+                prefs.edit().putBoolean("pending_boot_restore", false).apply()
+            }
+            pending
+        }.getOrDefault(false)
+    }
+
     private fun getPrefs(context: Context): SharedPreferences {
+        if (!isUserUnlocked(context)) {
+            return context.createDeviceProtectedStorageContext()
+                .getSharedPreferences(DIRECT_BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+        }
         cachedPrefs?.let { return it }
         synchronized(this) {
             cachedPrefs?.let { return it }
@@ -411,8 +466,73 @@ object OxamSecureStore {
     }
 
     @Synchronized
+    fun markPermissionRequested(context: Context, permissionKey: String) {
+        getPrefs(context).edit()
+            .putBoolean(KEY_INITIALIZED, true)
+            .putBoolean("$KEY_PERM_REQUESTED_PREFIX$permissionKey", true)
+            .apply()
+    }
+
+    @Synchronized
+    fun wasPermissionRequested(context: Context, permissionKey: String): Boolean {
+        return getPrefs(context).getBoolean("$KEY_PERM_REQUESTED_PREFIX$permissionKey", false)
+    }
+
+    @Synchronized
+    fun saveSessionSnapshot(context: Context, snapshot: ProtectionSessionSnapshot) {
+        getPrefs(context).edit()
+            .putBoolean(KEY_INITIALIZED, true)
+            .putString(KEY_SESSION_ID, snapshot.sessionId)
+            .putString(KEY_SESSION_STATE, snapshot.state.name)
+            .putLong(KEY_SESSION_STARTED_WALL_MS, snapshot.startedAtWallClockMs)
+            .putLong(KEY_SESSION_STARTED_ELAPSED_MS, snapshot.startedAtElapsedRealtimeMs)
+            .putInt(KEY_SESSION_TARGET_DURATION_SECS, snapshot.targetDurationSeconds)
+            .putLong(KEY_SESSION_TARGET_END_WALL_MS, snapshot.targetEndWallClockMs)
+            .putLong(KEY_SESSION_TARGET_END_ELAPSED_MS, snapshot.targetEndElapsedRealtimeMs)
+            .putInt(KEY_SESSION_ACCUMULATED_ACTIVE_SECS, snapshot.accumulatedActiveSeconds)
+            .putInt(KEY_SESSION_BOOT_COUNT, snapshot.bootCountAnchor)
+            .putString(KEY_SESSION_DEGRADED_REASON, snapshot.degradedReason)
+            .putString(KEY_SESSION_FAILURE_REASON, snapshot.failureReason?.name)
+            .putInt(KEY_SESSION_RECOVERY_ATTEMPTS, snapshot.recoveryAttempts)
+            .putLong(KEY_SESSION_UPDATED_WALL_MS, snapshot.lastUpdatedWallClockMs)
+            .apply()
+    }
+
+    @Synchronized
+    fun readSessionSnapshot(context: Context): ProtectionSessionSnapshot? {
+        val prefs = getPrefs(context)
+        val stateName = prefs.getString(KEY_SESSION_STATE, null) ?: return null
+        val state = runCatching { ProtectionSessionState.valueOf(stateName) }
+            .getOrDefault(ProtectionSessionState.IDLE)
+        val failureName = prefs.getString(KEY_SESSION_FAILURE_REASON, null)
+        val failure = failureName?.let {
+            runCatching { FailureReason.valueOf(it) }.getOrNull()
+        }
+        return ProtectionSessionSnapshot(
+            sessionId = prefs.getString(KEY_SESSION_ID, "") ?: "",
+            state = state,
+            startedAtWallClockMs = prefs.getLong(KEY_SESSION_STARTED_WALL_MS, 0L),
+            startedAtElapsedRealtimeMs = prefs.getLong(KEY_SESSION_STARTED_ELAPSED_MS, 0L),
+            targetDurationSeconds = prefs.getInt(KEY_SESSION_TARGET_DURATION_SECS, 0),
+            targetEndWallClockMs = prefs.getLong(KEY_SESSION_TARGET_END_WALL_MS, 0L),
+            targetEndElapsedRealtimeMs = prefs.getLong(KEY_SESSION_TARGET_END_ELAPSED_MS, 0L),
+            accumulatedActiveSeconds = prefs.getInt(KEY_SESSION_ACCUMULATED_ACTIVE_SECS, 0),
+            bootCountAnchor = prefs.getInt(KEY_SESSION_BOOT_COUNT, -1),
+            degradedReason = prefs.getString(KEY_SESSION_DEGRADED_REASON, null),
+            failureReason = failure,
+            recoveryAttempts = prefs.getInt(KEY_SESSION_RECOVERY_ATTEMPTS, 0),
+            lastUpdatedWallClockMs = prefs.getLong(KEY_SESSION_UPDATED_WALL_MS, 0L)
+        )
+    }
+
+    @Synchronized
     fun clearForTesting(context: Context) {
         getPrefs(context).edit().clear().apply()
+        runCatching {
+            context.createDeviceProtectedStorageContext()
+                .getSharedPreferences(DIRECT_BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().clear().apply()
+        }
         cachedPrefs = null
     }
 

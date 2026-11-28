@@ -216,7 +216,11 @@ data class OxamUiState(
     val selectedRecoveryOption: RecoveryOption? = null,
     val recoveryChallengePrompt: String = "",
     val lastRecoveryResult: RecoveryResult? = null,
-    val selectedClockStyle: ClockStyleId = ClockStyleId.DEFAULT
+    val selectedClockStyle: ClockStyleId = ClockStyleId.DEFAULT,
+    val isPermissionOnboardingCompleted: Boolean = false,
+    val hapticsEnabled: Boolean = true,
+    val hasRevokedPermissions: Boolean = false,
+    val revokedPermissionTitles: List<String> = emptyList()
 ) {
     val selectedAppsCount: Int
         get() = protectedApps.count { it.selectedStatus }
@@ -239,6 +243,9 @@ data class OxamUiState(
 
     val isBatteryUnrestricted: Boolean
         get() = permissionSnapshot.statusOf(PermissionId.BATTERY_OPTIMIZATION) == PermissionStatus.GRANTED
+
+    val isOverlayGranted: Boolean
+        get() = permissionSnapshot.statusOf(PermissionId.OVERLAY) == PermissionStatus.GRANTED
 
     val isDeviceAdminGranted: Boolean
         get() = permissionSnapshot.statusOf(PermissionId.DEVICE_ADMIN) == PermissionStatus.GRANTED

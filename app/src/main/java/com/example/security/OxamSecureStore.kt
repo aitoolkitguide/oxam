@@ -30,7 +30,9 @@ data class SecureStoreSnapshot(
     val sessionNotificationsEnabled: Boolean = true,
     val statusNotificationsEnabled: Boolean = true,
     val lastBootRestoredAtMillis: Long = 0L,
-    val selectedClockId: String = ClockStyleId.DEFAULT.id
+    val selectedClockId: String = ClockStyleId.DEFAULT.id,
+    val permissionOnboardingCompleted: Boolean = false,
+    val hapticFeedbackEnabled: Boolean = true
 )
 
 class OxamSecureStore(private val context: Context) {
@@ -68,8 +70,26 @@ class OxamSecureStore(private val context: Context) {
             sessionNotificationsEnabled = prefs.getBoolean(KEY_SESSION_NOTIFICATIONS, true),
             statusNotificationsEnabled = prefs.getBoolean(KEY_STATUS_NOTIFICATIONS, true),
             lastBootRestoredAtMillis = prefs.getLong(KEY_LAST_BOOT_RESTORED, 0L),
-            selectedClockId = readSelectedClockStyle().id
+            selectedClockId = readSelectedClockStyle().id,
+            permissionOnboardingCompleted = isPermissionOnboardingCompleted(),
+            hapticFeedbackEnabled = isHapticFeedbackEnabled()
         )
+    }
+
+    fun isPermissionOnboardingCompleted(): Boolean {
+        return prefs.getBoolean(KEY_PERMISSION_ONBOARDING_COMPLETED, false)
+    }
+
+    fun savePermissionOnboardingCompleted(completed: Boolean) {
+        prefs.edit().putBoolean(KEY_PERMISSION_ONBOARDING_COMPLETED, completed).apply()
+    }
+
+    fun isHapticFeedbackEnabled(): Boolean {
+        return prefs.getBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, true)
+    }
+
+    fun saveHapticFeedbackEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HAPTIC_FEEDBACK_ENABLED, enabled).apply()
     }
 
     fun restoreIntoRepository() {
@@ -301,8 +321,11 @@ class OxamSecureStore(private val context: Context) {
             current[id] = PermissionStateRecord(
                 permissionId = id,
                 permissionStatus = PermissionStatus.REQUESTED,
+                isRequired = prev?.isRequired ?: (id == PermissionId.ACCESSIBILITY || id == PermissionId.USAGE_ACCESS),
+                firstGrantedAt = prev?.firstGrantedAt,
                 lastVerifiedAt = timestampMillis,
-                failureReason = null
+                failureReason = null,
+                recoveryInstructions = prev?.recoveryInstructions
             )
             savePermissionRecords(current)
         }
@@ -319,11 +342,16 @@ class OxamSecureStore(private val context: Context) {
                 val status = runCatching {
                     PermissionStatus.valueOf(obj.getString("permissionStatus"))
                 }.getOrDefault(PermissionStatus.NOT_REQUESTED)
+                val isReq = obj.optBoolean("isRequired", id == PermissionId.ACCESSIBILITY || id == PermissionId.USAGE_ACCESS)
+                val firstGranted = obj.optLong("firstGrantedAt", -1L).takeIf { it > 0L }
                 map[id] = PermissionStateRecord(
                     permissionId = id,
                     permissionStatus = status,
+                    isRequired = isReq,
+                    firstGrantedAt = firstGranted,
                     lastVerifiedAt = obj.optLong("lastVerifiedAt", 0L),
-                    failureReason = obj.optString("failureReason", "").takeIf { it.isNotBlank() }
+                    failureReason = obj.optString("failureReason", "").takeIf { it.isNotBlank() },
+                    recoveryInstructions = obj.optString("recoveryInstructions", "").takeIf { it.isNotBlank() }
                 )
             }
             map
@@ -336,8 +364,11 @@ class OxamSecureStore(private val context: Context) {
             val obj = JSONObject().apply {
                 put("permissionId", record.permissionId.name)
                 put("permissionStatus", record.permissionStatus.name)
+                put("isRequired", record.isRequired)
+                put("firstGrantedAt", record.firstGrantedAt ?: -1L)
                 put("lastVerifiedAt", record.lastVerifiedAt)
                 put("failureReason", record.failureReason ?: "")
+                put("recoveryInstructions", record.recoveryInstructions ?: "")
             }
             array.put(obj)
         }
@@ -365,5 +396,7 @@ class OxamSecureStore(private val context: Context) {
         private const val KEY_SESSION_HISTORY_JSON = "session_history_v2_json"
         private const val KEY_PERMISSION_RECORDS_JSON = "permission_records_json"
         private const val KEY_SELECTED_CLOCK_ID = "selected_clock_style_id"
+        private const val KEY_PERMISSION_ONBOARDING_COMPLETED = "permission_onboarding_completed"
+        private const val KEY_HAPTIC_FEEDBACK_ENABLED = "haptic_feedback_enabled"
     }
 }

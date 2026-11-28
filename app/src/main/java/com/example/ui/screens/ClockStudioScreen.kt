@@ -31,12 +31,14 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.WatchLater
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -95,8 +97,23 @@ fun ClockStudioScreen(
     var previewedStyle by remember(savedClockStyle) { mutableStateOf(savedClockStyle) }
     var simulatedActive by remember { mutableStateOf(true) }
     var simulatedRemainingSeconds by remember { mutableLongStateOf(1478L) } // 24m 38s of 30m
+    var showDiscardDialog by remember { mutableStateOf(false) }
 
-    BackHandler(onBack = onBack)
+    fun attemptBack() {
+        if (previewedStyle != savedClockStyle) {
+            showDiscardDialog = true
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler(enabled = true) {
+        if (showDiscardDialog) {
+            showDiscardDialog = false
+        } else {
+            attemptBack()
+        }
+    }
 
     // Single isolated simulation ticker ONLY for the active Live Preview when visible and ON.
     LaunchedEffect(isResumed, simulatedActive) {
@@ -145,7 +162,7 @@ fun ClockStudioScreen(
                 savedClockStyle = savedClockStyle,
                 onBack = {
                     haptics?.triggerClick()
-                    onBack()
+                    attemptBack()
                 }
             )
         },
@@ -241,6 +258,61 @@ fun ClockStudioScreen(
                 }
             }
         }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = {
+                Text(
+                    text = "Discard Unsaved Clock?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MavlyDeepSlate
+                )
+            },
+            text = {
+                Text(
+                    text = "You are currently previewing ${previewedStyle.displayName}. Returning now will keep ${savedClockStyle.displayName} as your active countdown clock.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MavlyCoolGray
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptics?.triggerClick()
+                        showDiscardDialog = false
+                        onBack()
+                    },
+                    modifier = Modifier.testTag("discard_dialog_confirm_button")
+                ) {
+                    Text(
+                        text = "Discard & Exit",
+                        color = MavlySignatureRed,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        haptics?.triggerClick()
+                        showDiscardDialog = false
+                    },
+                    modifier = Modifier.testTag("discard_dialog_cancel_button")
+                ) {
+                    Text(
+                        text = "Keep Editing",
+                        color = MavlyDeepSlate,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = MavlyPureWhite,
+            modifier = Modifier.testTag("clock_studio_discard_dialog")
+        )
     }
 }
 

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -23,11 +25,17 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.AppProtectionStatus
@@ -54,6 +62,12 @@ fun MyAppsScreen(
     onOpenInstalledApps: () -> Unit
 ) {
     val haptics = LocalHapticFeedbackManager.current
+    var appPendingRemoval by remember { mutableStateOf<ProtectedApp?>(null) }
+
+    BackHandler(enabled = appPendingRemoval != null) {
+        appPendingRemoval = null
+    }
+
     val filteredApps = remember(uiState.protectedApps, uiState.myAppsSearchQuery) {
         val q = uiState.myAppsSearchQuery.trim().lowercase()
         if (q.isEmpty()) {
@@ -151,17 +165,74 @@ fun MyAppsScreen(
                         canRemove = !sessionOngoing,
                         canToggle = !(sessionOngoing && uiState.activeSession.strictModeEnabled),
                         onToggleSelected = {
-                            haptics?.triggerToggle(!app.selectedStatus)
+                            haptics?.triggerAppSelection(!app.selectedStatus)
                             viewModel.toggleAppSelected(app.packageName)
                         },
                         onRemove = {
                             haptics?.triggerClick()
-                            viewModel.removeProtectedApp(app.packageName)
+                            appPendingRemoval = app
                         }
                     )
                 }
             }
         }
+    }
+
+    if (appPendingRemoval != null) {
+        val targetApp = appPendingRemoval!!
+        AlertDialog(
+            onDismissRequest = { appPendingRemoval = null },
+            title = {
+                Text(
+                    text = "Remove ${targetApp.appName}?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MavlyDeepSlate
+                )
+            },
+            text = {
+                Text(
+                    text = "Oxam will no longer block ${targetApp.appName} during active focus sessions. You can re-add it at any time from Add Apps.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MavlyCoolGray
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        haptics?.triggerRemoveApp()
+                        val pkg = targetApp.packageName
+                        appPendingRemoval = null
+                        viewModel.removeProtectedApp(pkg)
+                    },
+                    modifier = Modifier.testTag("confirm_remove_app_button")
+                ) {
+                    Text(
+                        text = "Remove",
+                        color = MavlySignatureRed,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        haptics?.triggerClick()
+                        appPendingRemoval = null
+                    },
+                    modifier = Modifier.testTag("cancel_remove_app_button")
+                ) {
+                    Text(
+                        text = "Cancel",
+                        color = MavlyDeepSlate,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = MavlyPureWhite,
+            modifier = Modifier.testTag("remove_app_confirmation_dialog")
+        )
     }
 }
 

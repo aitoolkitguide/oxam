@@ -11,6 +11,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import com.example.ui.haptics.ProvideOxamHaptics
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.OxamMainShell
 import com.example.ui.screens.PermissionsScreen
@@ -39,7 +40,7 @@ fun OxamNavHost(
 
     val initialDestination = when {
         !uiState.isSignedIn -> OxamRoutes.LOGIN
-        !uiState.isAccessibilityGranted || !uiState.isUsageAccessGranted -> OxamRoutes.PERMISSIONS
+        !uiState.isPermissionOnboardingCompleted -> OxamRoutes.PERMISSIONS
         else -> OxamRoutes.DASHBOARD
     }
 
@@ -51,61 +52,65 @@ fun OxamNavHost(
         }
     }
 
-    NavHost(
-        navController = navController,
-        startDestination = initialDestination
-    ) {
-        composable(OxamRoutes.LOGIN) {
-            LoginScreen(
-                authNotice = uiState.authNotice,
-                onGoogleSignIn = { viewModel.onGoogleSignInClicked() },
-                onContinueGuest = {
-                    viewModel.continueAsGuest()
-                    val next = if (uiState.isAccessibilityGranted && uiState.isUsageAccessGranted) {
-                        OxamRoutes.DASHBOARD
-                    } else {
-                        OxamRoutes.PERMISSIONS
-                    }
-                    navController.navigate(next) {
-                        popUpTo(OxamRoutes.LOGIN) { inclusive = true }
-                    }
-                },
-                onDismissNotice = { viewModel.dismissAuthNotice() }
-            )
-        }
+    ProvideOxamHaptics(hapticsEnabled = uiState.hapticsEnabled) {
+        NavHost(
+            navController = navController,
+            startDestination = initialDestination
+        ) {
+            composable(OxamRoutes.LOGIN) {
+                LoginScreen(
+                    authNotice = uiState.authNotice,
+                    onGoogleSignIn = { viewModel.onGoogleSignInClicked() },
+                    onContinueGuest = {
+                        viewModel.continueAsGuest()
+                        val next = if (uiState.isPermissionOnboardingCompleted) {
+                            OxamRoutes.DASHBOARD
+                        } else {
+                            OxamRoutes.PERMISSIONS
+                        }
+                        navController.navigate(next) {
+                            popUpTo(OxamRoutes.LOGIN) { inclusive = true }
+                        }
+                    },
+                    onDismissNotice = { viewModel.dismissAuthNotice() }
+                )
+            }
 
-        composable(OxamRoutes.PERMISSIONS) {
-            PermissionsScreen(
-                uiState = uiState,
-                onRefreshPermissions = { viewModel.refreshPermissions() },
-                onOpenAccessibility = { viewModel.openAccessibilitySettings() },
-                onOpenRestrictedSettings = { viewModel.openRestrictedSettings() },
-                onOpenUsageAccess = { viewModel.openUsageAccessSettings() },
-                onOpenBatteryOptimization = { viewModel.openBatteryOptimizationSettings() },
-                onMarkNotificationsRequested = { viewModel.markNotificationsRequested() },
-                onOpenNotificationSettings = { viewModel.openNotificationSettings() },
-                onLaunchDeviceAdmin = {
-                    deviceAdminLauncher.launch(viewModel.buildDeviceAdminIntent())
-                },
-                onContinueToApp = {
-                    navController.navigate(OxamRoutes.DASHBOARD) {
-                        popUpTo(OxamRoutes.PERMISSIONS) { inclusive = true }
+            composable(OxamRoutes.PERMISSIONS) {
+                PermissionsScreen(
+                    uiState = uiState,
+                    onRefreshPermissions = { viewModel.refreshPermissions() },
+                    onOpenAccessibility = { viewModel.openAccessibilitySettings() },
+                    onOpenRestrictedSettings = { viewModel.openRestrictedSettings() },
+                    onOpenUsageAccess = { viewModel.openUsageAccessSettings() },
+                    onOpenBatteryOptimization = { viewModel.openBatteryOptimizationSettings() },
+                    onMarkNotificationsRequested = { viewModel.markNotificationsRequested() },
+                    onOpenNotificationSettings = { viewModel.openNotificationSettings() },
+                    onOpenOverlay = { viewModel.openOverlaySettings() },
+                    onLaunchDeviceAdmin = {
+                        deviceAdminLauncher.launch(viewModel.buildDeviceAdminIntent())
+                    },
+                    onContinueToApp = {
+                        viewModel.completePermissionOnboarding()
+                        navController.navigate(OxamRoutes.DASHBOARD) {
+                            popUpTo(OxamRoutes.PERMISSIONS) { inclusive = true }
+                        }
                     }
-                }
-            )
-        }
+                )
+            }
 
-        composable(OxamRoutes.DASHBOARD) {
-            OxamMainShell(
-                uiState = uiState,
-                viewModel = viewModel,
-                onNavigateToPermissions = {
-                    navController.navigate(OxamRoutes.PERMISSIONS)
-                },
-                onLaunchDeviceAdmin = {
-                    deviceAdminLauncher.launch(viewModel.buildDeviceAdminIntent())
-                }
-            )
+            composable(OxamRoutes.DASHBOARD) {
+                OxamMainShell(
+                    uiState = uiState,
+                    viewModel = viewModel,
+                    onNavigateToPermissions = {
+                        navController.navigate(OxamRoutes.PERMISSIONS)
+                    },
+                    onLaunchDeviceAdmin = {
+                        deviceAdminLauncher.launch(viewModel.buildDeviceAdminIntent())
+                    }
+                )
+            }
         }
     }
 }

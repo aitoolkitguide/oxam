@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.snap
@@ -32,13 +34,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -65,9 +71,21 @@ fun OxamMainShell(
     onNavigateToPermissions: () -> Unit,
     onLaunchDeviceAdmin: () -> Unit
 ) {
-    var selectedTab by rememberSaveable { mutableStateOf(OxamMainTab.HOME) }
+    val context = LocalContext.current
+    val tabBackStack = rememberSaveable { mutableStateListOf(OxamMainTab.HOME.name) }
+    val currentTab = tabBackStack.lastOrNull()?.let {
+        runCatching { OxamMainTab.valueOf(it) }.getOrNull()
+    } ?: OxamMainTab.HOME
+
     var showInstalledAppsPicker by rememberSaveable { mutableStateOf(false) }
     var showClockStudio by rememberSaveable { mutableStateOf(false) }
+    var lastBackPressMillis by remember { mutableLongStateOf(0L) }
+
+    fun navigateToTab(tab: OxamMainTab) {
+        if (currentTab != tab) {
+            tabBackStack.add(tab.name)
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -80,14 +98,17 @@ fun OxamMainShell(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = showClockStudio || showInstalledAppsPicker || selectedTab != OxamMainTab.HOME) {
-        if (showClockStudio) {
-            showClockStudio = false
-        } else if (showInstalledAppsPicker) {
-            showInstalledAppsPicker = false
-            viewModel.clearDiscoverySelection()
-        } else if (selectedTab != OxamMainTab.HOME) {
-            selectedTab = OxamMainTab.HOME
+    BackHandler(enabled = !showClockStudio && !showInstalledAppsPicker) {
+        if (tabBackStack.size > 1) {
+            tabBackStack.removeAt(tabBackStack.lastIndex)
+        } else {
+            val now = System.currentTimeMillis()
+            if (now - lastBackPressMillis < 2000L) {
+                (context as? Activity)?.finish()
+            } else {
+                lastBackPressMillis = now
+                Toast.makeText(context, "Press back again to exit Oxam", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -115,7 +136,6 @@ fun OxamMainShell(
                 }
             },
             onBack = {
-                viewModel.clearDiscoverySelection()
                 showInstalledAppsPicker = false
             }
         )
@@ -129,8 +149,8 @@ fun OxamMainShell(
         containerColor = MavlyGhostWhite,
         bottomBar = {
             OxamBottomNavBar(
-                selectedTab = selectedTab,
-                onSelectTab = { selectedTab = it }
+                selectedTab = currentTab,
+                onSelectTab = { navigateToTab(it) }
             )
         }
     ) { innerPadding ->
@@ -142,7 +162,7 @@ fun OxamMainShell(
                 .padding(bottom = innerPadding.calculateBottomPadding())
         ) {
             Crossfade(
-                targetState = selectedTab,
+                targetState = currentTab,
                 animationSpec = if (reducedMotion) snap() else tween(160),
                 label = "tabCrossfade"
             ) { tab ->
@@ -151,7 +171,7 @@ fun OxamMainShell(
                         uiState = uiState,
                         viewModel = viewModel,
                         onNavigateToPermissions = onNavigateToPermissions,
-                        onOpenMyApps = { selectedTab = OxamMainTab.MY_APPS },
+                        onOpenMyApps = { navigateToTab(OxamMainTab.MY_APPS) },
                         onOpenClockStudio = { showClockStudio = true }
                     )
                     OxamMainTab.MY_APPS -> MyAppsScreen(

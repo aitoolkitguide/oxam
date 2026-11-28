@@ -37,6 +37,7 @@ import com.example.ui.components.OxamPrimaryButton
 import com.example.ui.components.OxamSecondaryButton
 import com.example.ui.components.OxamStatusBadge
 import com.example.ui.components.PermissionChecklistChip
+import com.example.ui.haptics.LocalHapticFeedbackManager
 import com.example.ui.theme.MavlyCoolGray
 import com.example.ui.theme.MavlyDeepSlate
 import com.example.ui.theme.MavlyGhostWhite
@@ -62,6 +63,7 @@ fun SettingsScreen(
     onOpenPermissions: () -> Unit,
     onLaunchDeviceAdmin: () -> Unit
 ) {
+    val haptics = LocalHapticFeedbackManager.current
     var supportDialog by remember { mutableStateOf<SupportDialogKind?>(null) }
 
     Column(
@@ -277,6 +279,17 @@ fun SettingsScreen(
                 enabled = true,
                 onCheckedChange = {
                     viewModel.updateNotificationPreferences(uiState.sessionNotificationsEnabled, it)
+                }
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            SettingsSwitchRow(
+                title = "Haptic Feedback",
+                subtitle = "Subtle tactile responses on buttons, timer controls, and apps.",
+                checked = uiState.hapticsEnabled,
+                enabled = true,
+                onCheckedChange = {
+                    haptics?.triggerToggle(it)
+                    viewModel.updateHapticFeedbackEnabled(it)
                 }
             )
             Spacer(modifier = Modifier.height(12.dp))

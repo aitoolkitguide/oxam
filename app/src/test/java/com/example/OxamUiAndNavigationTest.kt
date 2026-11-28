@@ -4,14 +4,26 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.core.app.ApplicationProvider
+import com.example.clock.ClockStyleId
 import com.example.model.ActivityLoadState
 import com.example.model.AppDiscoveryState
+import com.example.model.AppProtectionStatus
 import com.example.model.InstalledAppCandidate
 import com.example.model.OxamUiState
+import com.example.model.ProtectedApp
+import com.example.ui.screens.ClockStudioScreen
 import com.example.ui.screens.InstalledAppsScreen
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.MyAppsScreen
 import com.example.ui.theme.OxamTheme
+import com.example.viewmodel.OxamViewModel
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -101,5 +113,95 @@ class OxamUiAndNavigationTest {
 
         composeRule.onNodeWithText("2 selected").assertIsDisplayed()
         composeRule.onNodeWithText("Add Selected Apps (2)").assertIsEnabled()
+    }
+
+    @Test
+    fun clockStudioShowsDiscardConfirmationOnBackWhenUnsaved() {
+        var backCalled = false
+        composeRule.setContent {
+            OxamTheme {
+                ClockStudioScreen(
+                    savedClockStyle = ClockStyleId.CLASSIC_MINIMAL,
+                    onSaveClock = {},
+                    onBack = { backCalled = true }
+                )
+            }
+        }
+
+        // Tapping back when preview matches saved clock exits immediately
+        composeRule.onNodeWithContentDescription("Back to Oxam").performClick()
+        assertTrue(backCalled)
+
+        // Now test when a different clock is previewed
+        backCalled = false
+        composeRule.setContent {
+            OxamTheme {
+                ClockStudioScreen(
+                    savedClockStyle = ClockStyleId.CLASSIC_MINIMAL,
+                    onSaveClock = {},
+                    onBack = { backCalled = true }
+                )
+            }
+        }
+
+        // Tap a different clock card (e.g. Neon Pulse)
+        composeRule.onNodeWithTag("clock_card_neon_pulse").performClick()
+
+        // Tap back arrow
+        composeRule.onNodeWithContentDescription("Back to Oxam").performClick()
+
+        // Discard dialog must be displayed, back callback should NOT have been invoked yet
+        assertFalse(backCalled)
+        composeRule.onNodeWithTag("clock_studio_discard_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Discard Unsaved Clock?").assertIsDisplayed()
+
+        // Tap Keep Editing
+        composeRule.onNodeWithTag("discard_dialog_cancel_button").performClick()
+        assertFalse(backCalled)
+
+        // Tap back arrow again and choose Discard & Exit
+        composeRule.onNodeWithContentDescription("Back to Oxam").performClick()
+        composeRule.onNodeWithTag("discard_dialog_confirm_button").performClick()
+        assertTrue(backCalled)
+    }
+
+    @Test
+    fun myAppsScreenShowsRemoveConfirmationDialog() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = OxamViewModel(app)
+
+        val testState = OxamUiState(
+            protectedApps = listOf(
+                ProtectedApp(
+                    packageName = "com.demo.chat",
+                    appName = "Demo Chat",
+                    category = "Messaging",
+                    addedAt = 1000L,
+                    selectedStatus = true,
+                    protectionStatus = AppProtectionStatus.PAUSED,
+                    isInstalledOnDevice = true
+                )
+            )
+        )
+
+        composeRule.setContent {
+            OxamTheme {
+                MyAppsScreen(
+                    uiState = testState,
+                    viewModel = vm,
+                    onOpenInstalledApps = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Demo Chat").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Remove Demo Chat").performClick()
+
+        // Verify confirmation dialog appears
+        composeRule.onNodeWithTag("remove_app_confirmation_dialog").assertIsDisplayed()
+        composeRule.onNodeWithText("Remove Demo Chat?").assertIsDisplayed()
+
+        // Tap Cancel
+        composeRule.onNodeWithTag("cancel_remove_app_button").performClick()
     }
 }

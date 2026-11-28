@@ -15,6 +15,8 @@ enum class PermissionStatus(val label: String) {
     DENIED("Denied"),
     RESTRICTED("Restricted"),
     GRANTED("Granted"),
+    REVOKED("Revoked"),
+    NEEDS_ATTENTION("Needs Attention"),
     UNSUPPORTED("Unsupported"),
     ERROR("Error");
 
@@ -25,8 +27,11 @@ enum class PermissionStatus(val label: String) {
 data class PermissionStateRecord(
     val permissionId: PermissionId,
     val permissionStatus: PermissionStatus,
+    val isRequired: Boolean = true,
+    val firstGrantedAt: Long? = null,
     val lastVerifiedAt: Long = 0L,
-    val failureReason: String? = null
+    val failureReason: String? = null,
+    val recoveryInstructions: String? = null
 )
 
 enum class InstallOrigin(val label: String) {
@@ -62,7 +67,8 @@ data class PermissionDiagnostic(
     val id: PermissionId,
     val status: PermissionStatus,
     val isRequired: Boolean,
-    val lastVerifiedAt: Long,
+    val firstGrantedAt: Long? = null,
+    val lastVerifiedAt: Long = 0L,
     val detail: String,
     val remediationHint: String,
     val failureReason: String? = null
@@ -84,6 +90,12 @@ data class PermissionSnapshot(
 ) {
     val allRequiredGranted: Boolean
         get() = diagnostics.filter { it.isRequired }.all { it.status == PermissionStatus.GRANTED }
+
+    val hasRevokedPermissions: Boolean
+        get() = diagnostics.any { it.status == PermissionStatus.REVOKED || it.status == PermissionStatus.NEEDS_ATTENTION }
+
+    val revokedRequiredPermissions: List<PermissionDiagnostic>
+        get() = diagnostics.filter { it.isRequired && (it.status == PermissionStatus.REVOKED || it.status == PermissionStatus.NEEDS_ATTENTION || it.status == PermissionStatus.DENIED) }
 
     fun statusOf(id: PermissionId): PermissionStatus {
         return records[id]?.permissionStatus ?: PermissionStatus.NOT_REQUESTED

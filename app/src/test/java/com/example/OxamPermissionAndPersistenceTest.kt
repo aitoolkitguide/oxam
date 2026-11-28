@@ -128,4 +128,54 @@ class OxamPermissionAndPersistenceTest {
         assertTrue(unlocked is RecoveryResult.Unlocked)
         assertEquals(SessionLifecycleState.CANCELLED, store.readProtectionSession().sessionStatus)
     }
+
+    @Test
+    fun permissionPersistenceRemembersGrantAndDetectsRevocation() {
+        // Initially not granted
+        val initialSnapshot = SmartPermissionManager.inspect(app, store)
+        assertTrue(initialSnapshot.statusOf(PermissionId.ACCESSIBILITY) != PermissionStatus.GRANTED)
+        assertEquals(false, store.isPermissionOnboardingCompleted())
+
+        // Grant accessibility
+        val cn = ComponentName(app, OxamAccessibilityService::class.java).flattenToString()
+        Settings.Secure.putString(app.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, cn)
+
+        val grantedSnapshot = SmartPermissionManager.inspect(app, store)
+        assertEquals(PermissionStatus.GRANTED, grantedSnapshot.statusOf(PermissionId.ACCESSIBILITY))
+        assertEquals(false, grantedSnapshot.hasRevokedPermissions)
+
+        // Complete onboarding
+        store.savePermissionOnboardingCompleted(true)
+        assertTrue(store.isPermissionOnboardingCompleted())
+
+        // Simulate subsequent launch verification: permission remains granted, no revocation
+        val subsequentLaunchSnapshot = SmartPermissionManager.inspect(app, store)
+        assertEquals(PermissionStatus.GRANTED, subsequentLaunchSnapshot.statusOf(PermissionId.ACCESSIBILITY))
+        assertEquals(false, subsequentLaunchSnapshot.hasRevokedPermissions)
+        val record = store.readPermissionRecords()[PermissionId.ACCESSIBILITY]
+        assertTrue(record != null)
+        assertTrue(record!!.firstGrantedAt != null)
+        assertTrue(record.firstGrantedAt!! > 0L)
+
+        // Simulate user revoking permission outside the app in Android OS Settings
+        Settings.Secure.putString(app.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, "")
+
+        val revokedSnapshot = SmartPermissionManager.inspect(app, store)
+        assertEquals(PermissionStatus.REVOKED, revokedSnapshot.statusOf(PermissionId.ACCESSIBILITY))
+        assertTrue(revokedSnapshot.hasRevokedPermissions)
+        assertTrue(revokedSnapshot.revokedRequiredPermissions.any { it.id == PermissionId.ACCESSIBILITY })
+    }
+
+    @Test
+    fun hapticFeedbackPreferencesPersistAndRespectSettings() {
+        assertTrue(store.isHapticFeedbackEnabled())
+
+        store.saveHapticFeedbackEnabled(false)
+        assertEquals(false, store.isHapticFeedbackEnabled())
+        assertEquals(false, store.readSnapshot().hapticFeedbackEnabled)
+
+        store.saveHapticFeedbackEnabled(true)
+        assertTrue(store.isHapticFeedbackEnabled())
+        assertTrue(store.readSnapshot().hapticFeedbackEnabled)
+    }
 }

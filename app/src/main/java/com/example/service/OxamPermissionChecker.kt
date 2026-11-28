@@ -148,6 +148,14 @@ object OxamPermissionChecker {
         return openAppDetailsForRestrictedSettings(context)
     }
 
+    fun openOverlaySettings(context: Context): Boolean {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        )
+        return launchSettingsIntent(context, intent) || openAppDetailsForRestrictedSettings(context)
+    }
+
     private fun launchSettingsIntent(context: Context, intent: Intent): Boolean {
         return runCatching {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

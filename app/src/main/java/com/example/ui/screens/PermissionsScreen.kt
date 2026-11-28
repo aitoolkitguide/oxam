@@ -57,6 +57,7 @@ import com.example.ui.components.OxamOfficialLogo
 import com.example.ui.components.OxamPrimaryButton
 import com.example.ui.components.OxamSecondaryButton
 import com.example.ui.components.OxamStatusBadge
+import com.example.ui.haptics.LocalHapticFeedbackManager
 import com.example.ui.theme.MavlyCoolGray
 import com.example.ui.theme.MavlyDeepSlate
 import com.example.ui.theme.MavlyGhostWhite
@@ -77,9 +78,11 @@ fun PermissionsScreen(
     onOpenBatteryOptimization: () -> Unit,
     onMarkNotificationsRequested: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onOpenOverlay: () -> Unit = {},
     onLaunchDeviceAdmin: () -> Unit,
     onContinueToApp: () -> Unit
 ) {
+    val haptics = LocalHapticFeedbackManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -177,12 +180,13 @@ fun PermissionsScreen(
                 PermissionId.OVERLAY -> Icons.Rounded.Layers
                 PermissionId.DEVICE_ADMIN -> Icons.Rounded.AdminPanelSettings
             }
-            val onAction: () -> Unit = when (diag.id) {
-                PermissionId.ACCESSIBILITY -> onOpenAccessibility
-                PermissionId.USAGE_ACCESS -> onOpenUsageAccess
-                PermissionId.BATTERY_OPTIMIZATION -> onOpenBatteryOptimization
-                PermissionId.NOTIFICATIONS -> {
-                    {
+            val onAction: () -> Unit = {
+                haptics?.triggerClick()
+                when (diag.id) {
+                    PermissionId.ACCESSIBILITY -> onOpenAccessibility()
+                    PermissionId.USAGE_ACCESS -> onOpenUsageAccess()
+                    PermissionId.BATTERY_OPTIMIZATION -> onOpenBatteryOptimization()
+                    PermissionId.NOTIFICATIONS -> {
                         onMarkNotificationsRequested()
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -190,9 +194,9 @@ fun PermissionsScreen(
                             onOpenNotificationSettings()
                         }
                     }
+                    PermissionId.OVERLAY -> onOpenOverlay()
+                    PermissionId.DEVICE_ADMIN -> onLaunchDeviceAdmin()
                 }
-                PermissionId.OVERLAY -> onOpenAccessibility
-                PermissionId.DEVICE_ADMIN -> onLaunchDeviceAdmin
             }
 
             PermissionDiagnosticCard(
@@ -330,12 +334,12 @@ private fun PermissionDiagnosticCard(
                     onClick = onAction,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MavlyPianoBlack,
+                        containerColor = if (status == PermissionStatus.REVOKED) MavlySignatureRed else MavlyPianoBlack,
                         contentColor = MavlyPureWhite
                     )
                 ) {
                     Text(
-                        text = stringResource(R.string.btn_enable),
+                        text = if (status == PermissionStatus.REVOKED) "Re-enable" else stringResource(R.string.btn_enable),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold
                     )

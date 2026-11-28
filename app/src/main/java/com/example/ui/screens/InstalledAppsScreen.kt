@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -66,6 +67,8 @@ fun InstalledAppsScreen(
 ) {
     val haptics = LocalHapticFeedbackManager.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
+
+    BackHandler(onBack = onBack)
 
     val filtered = remember(uiState.installedApps, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -202,7 +205,7 @@ fun InstalledAppsScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable(enabled = !candidate.alreadyAdded && candidate.isSelectable) {
-                                            haptics?.triggerStepTick()
+                                            haptics?.triggerAppSelection(!isChecked)
                                             onTogglePackage(candidate.packageName)
                                         },
                                     shape = RoundedCornerShape(22.dp),
@@ -243,7 +246,7 @@ fun InstalledAppsScreen(
                                             Checkbox(
                                                 checked = isChecked,
                                                 onCheckedChange = {
-                                                    haptics?.triggerStepTick()
+                                                    haptics?.triggerAppSelection(!isChecked)
                                                     onTogglePackage(candidate.packageName)
                                                 },
                                                 colors = CheckboxDefaults.colors(
@@ -280,7 +283,10 @@ fun InstalledAppsScreen(
                     } else {
                         "Add Selected Apps"
                     },
-                    onClick = onConfirmAdd,
+                    onClick = {
+                        haptics?.triggerConfirm()
+                        onConfirmAdd()
+                    },
                     enabled = selectedCount > 0
                 )
             }

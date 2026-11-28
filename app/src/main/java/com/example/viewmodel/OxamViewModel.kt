@@ -71,6 +71,10 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
                 accountLabel = prefs.accountLabel,
                 isSignedIn = prefs.isSignedIn,
                 isGuestMode = prefs.isGuestMode,
+                isPermissionOnboardingCompleted = prefs.permissionOnboardingCompleted,
+                hapticsEnabled = prefs.hapticFeedbackEnabled,
+                hasRevokedPermissions = permissions.hasRevokedPermissions,
+                revokedPermissionTitles = permissions.revokedRequiredPermissions.map { perm -> perm.id.title },
                 permissionSnapshot = permissions,
                 serviceState = OxamShieldRepository.serviceState.value,
                 activeSession = session,
@@ -161,12 +165,24 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             state.copy(
                 permissionSnapshot = snapshot,
+                hasRevokedPermissions = snapshot.hasRevokedPermissions,
+                revokedPermissionTitles = snapshot.revokedRequiredPermissions.map { it.id.title },
                 serviceState = OxamShieldRepository.serviceState.value,
                 protectedApps = refreshedApps,
                 activeSession = session,
                 protectionRemainingSeconds = remaining
             )
         }
+    }
+
+    fun completePermissionOnboarding() {
+        store.savePermissionOnboardingCompleted(true)
+        _uiState.update { it.copy(isPermissionOnboardingCompleted = true) }
+    }
+
+    fun updateHapticFeedbackEnabled(enabled: Boolean) {
+        store.saveHapticFeedbackEnabled(enabled)
+        _uiState.update { it.copy(hapticsEnabled = enabled) }
     }
 
     // Auth actions (Frontend placeholder for Google Sign-In, local mode supported honestly)
@@ -749,6 +765,11 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
     fun openUsageAccessSettings() {
         store.markPermissionRequested(PermissionId.USAGE_ACCESS)
         OxamPermissionChecker.openUsageAccessSettings(appContext)
+    }
+
+    fun openOverlaySettings() {
+        store.markPermissionRequested(PermissionId.OVERLAY)
+        OxamPermissionChecker.openOverlaySettings(appContext)
     }
 
     fun openBatteryOptimizationSettings() {

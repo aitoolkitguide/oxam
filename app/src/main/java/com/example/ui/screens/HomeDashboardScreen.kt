@@ -191,6 +191,72 @@ fun HomeDashboardScreen(
                 )
             }
 
+            // High-Priority Permission Revocation Notice
+            if (uiState.hasRevokedPermissions) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("revoked_permission_banner"),
+                    shape = RoundedCornerShape(22.dp),
+                    color = MavlySignatureRedTint,
+                    border = BorderStroke(1.dp, MavlySignatureRedBorder),
+                    shadowElevation = 4.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = MavlySignatureRed,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Permission Revoked",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MavlyDeepSlate
+                                )
+                                Text(
+                                    text = "${uiState.revokedPermissionTitles.joinToString(", ")} was disabled outside Oxam. Re-enable to resume app protection.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MavlyCoolGray
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OxamPrimaryButton(
+                                text = "Re-enable",
+                                onClick = {
+                                    haptics?.triggerClick()
+                                    onNavigateToPermissions()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            OxamSecondaryButton(
+                                text = "Verify State",
+                                onClick = {
+                                    haptics?.triggerClick()
+                                    viewModel.refreshPermissions()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Status / Save Confirmation Pill
             if (!uiState.statusMessage.isNullOrBlank()) {
                 Surface(
@@ -592,6 +658,7 @@ fun HomeDashboardScreen(
                         else -> "Activate Protection"
                     },
                     onClick = {
+                        haptics?.triggerProtectionToggle(!isOngoing)
                         if (isOngoing) {
                             viewModel.stopProtection()
                         } else {
@@ -707,7 +774,10 @@ fun HomeDashboardScreen(
             validationError = uiState.durationConfig.customValidationError,
             onApply = { hrs, mins ->
                 if (viewModel.applyCustomDuration(hrs, mins)) {
+                    haptics?.triggerConfirm()
                     showCustomDurationDialog = false
+                } else {
+                    haptics?.triggerAlert()
                 }
             },
             onDismiss = {

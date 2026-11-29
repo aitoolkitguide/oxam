@@ -1,9 +1,13 @@
 package com.example.model
 
 import com.example.clock.ClockStyleId
+import com.example.diagnostics.DeviceCompatibilitySummary
+import com.example.diagnostics.DiagnosticEvent
+import com.example.permission.OnboardingStep
+import com.example.permission.PermissionId
 import com.example.permission.PermissionSnapshot
 import com.example.permission.PermissionStatus
-import com.example.permission.PermissionId
+import com.example.session.ProtectionReadinessReport
 import com.example.session.ProtectionSession
 import com.example.session.RecoveryOption
 import com.example.session.RecoveryResult
@@ -218,9 +222,15 @@ data class OxamUiState(
     val lastRecoveryResult: RecoveryResult? = null,
     val selectedClockStyle: ClockStyleId = ClockStyleId.DEFAULT,
     val isPermissionOnboardingCompleted: Boolean = false,
+    val onboardingStep: OnboardingStep = OnboardingStep.WELCOME,
     val hapticsEnabled: Boolean = true,
     val hasRevokedPermissions: Boolean = false,
-    val revokedPermissionTitles: List<String> = emptyList()
+    val revokedPermissionTitles: List<String> = emptyList(),
+    val readinessReport: ProtectionReadinessReport = ProtectionReadinessReport(),
+    val settingsNavigationNotice: String? = null,
+    val diagnosticEvents: List<DiagnosticEvent> = emptyList(),
+    val compatibilitySummary: DeviceCompatibilitySummary? = null,
+    val isVerifyingPermissions: Boolean = false
 ) {
     val selectedAppsCount: Int
         get() = protectedApps.count { it.selectedStatus }

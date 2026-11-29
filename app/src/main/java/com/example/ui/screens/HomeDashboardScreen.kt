@@ -67,6 +67,8 @@ import com.example.clock.toClockTimerState
 import com.example.model.OxamUiState
 import com.example.model.ServiceStatus
 import com.example.model.formatDurationLabel
+import com.example.permission.OnboardingStep
+import com.example.session.ReadinessTargetAction
 import com.example.session.RecoveryOption
 import com.example.session.RecoveryResult
 import com.example.session.SessionLifecycleState
@@ -95,7 +97,7 @@ import com.example.viewmodel.OxamViewModel
 fun HomeDashboardScreen(
     uiState: OxamUiState,
     viewModel: OxamViewModel,
-    onNavigateToPermissions: () -> Unit,
+    onNavigateToPermissions: (OnboardingStep?) -> Unit,
     onOpenMyApps: () -> Unit,
     onOpenClockStudio: () -> Unit
 ) {
@@ -240,7 +242,7 @@ fun HomeDashboardScreen(
                                 text = "Re-enable",
                                 onClick = {
                                     haptics?.triggerClick()
-                                    onNavigateToPermissions()
+                                    onNavigateToPermissions(OnboardingStep.ACCESSIBILITY)
                                 },
                                 modifier = Modifier.weight(1f)
                             )
@@ -253,6 +255,63 @@ fun HomeDashboardScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                    }
+                }
+            }
+
+            // Protection Readiness Check Banner (Pre-activation prerequisites with direct recovery)
+            val readiness = uiState.readinessReport
+            if (!isOngoing && !readiness.isReadyToActivate && !uiState.hasRevokedPermissions) {
+                val blocker = readiness.primaryBlocker
+                ClayCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("protection_readiness_card"),
+                    cornerRadius = 24.dp,
+                    containerColor = MavlyPureWhite,
+                    borderColor = MavlySignatureRedBorder,
+                    elevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OxamStatusBadge(text = "SETUP NEEDED BEFORE ACTIVATION", isAccent = true)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = blocker?.title ?: "Complete Protection Setup",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MavlyDeepSlate
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = readiness.summaryMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MavlyCoolGray
+                    )
+                    if (blocker?.targetAction != null && blocker.recoveryLabel != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OxamSecondaryButton(
+                            text = blocker.recoveryLabel,
+                            onClick = {
+                                when (blocker.targetAction) {
+                                    ReadinessTargetAction.OPEN_ACCESSIBILITY ->
+                                        onNavigateToPermissions(OnboardingStep.ACCESSIBILITY)
+                                    ReadinessTargetAction.OPEN_RESTRICTED_SETTINGS ->
+                                        onNavigateToPermissions(OnboardingStep.ACCESSIBILITY_RESTRICTED)
+                                    ReadinessTargetAction.OPEN_USAGE_ACCESS ->
+                                        onNavigateToPermissions(OnboardingStep.USAGE_ACCESS)
+                                    ReadinessTargetAction.OPEN_MY_APPS -> onOpenMyApps()
+                                    ReadinessTargetAction.OPEN_NOTIFICATIONS ->
+                                        onNavigateToPermissions(OnboardingStep.OPTIONAL_SETUP)
+                                    ReadinessTargetAction.OPEN_PERMISSIONS_SETUP ->
+                                        onNavigateToPermissions(null)
+                                }
+                            },
+                            modifier = Modifier.testTag("readiness_recovery_button")
+                        )
                     }
                 }
             }
@@ -403,7 +462,7 @@ fun HomeDashboardScreen(
                     } else if (uiState.activationNeedsAccessibility || session.sessionStatus == SessionLifecycleState.DEGRADED) {
                         OxamSecondaryButton(
                             text = "Open Permission Setup",
-                            onClick = onNavigateToPermissions
+                            onClick = { onNavigateToPermissions(OnboardingStep.ACCESSIBILITY) }
                         )
                     } else {
                         OxamSecondaryButton(

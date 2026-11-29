@@ -69,8 +69,8 @@ fun rememberAnimatedProgress(
 
 fun ClockTimerState.unitStrings(): Triple<String, String, String> {
     return Triple(
-        String.format("%02d", hours.coerceIn(0L, 99L)),
-        String.format("%02d", minutes.coerceIn(0L, 59L)),
-        String.format("%02d", seconds.coerceIn(0L, 59L))
+        String.format(java.util.Locale.US, "%02d", hours.coerceIn(0L, 99L)),
+        String.format(java.util.Locale.US, "%02d", minutes.coerceIn(0L, 59L)),
+        String.format(java.util.Locale.US, "%02d", seconds.coerceIn(0L, 59L))
     )
 }

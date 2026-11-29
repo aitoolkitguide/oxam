@@ -221,7 +221,7 @@ data class ClockTimerState(
         get() = safeRemainingSeconds % 60L
 
     val formattedHms: String
-        get() = String.format("%02d:%02d:%02d", hours, minutes, seconds)
+        get() = String.format(java.util.Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
 
     val progressPercentInt: Int
         get() = (progressFraction * 100f).toInt().coerceIn(0, 100)

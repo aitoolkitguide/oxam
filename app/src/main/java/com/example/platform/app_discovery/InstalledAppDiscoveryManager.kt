@@ -12,9 +12,14 @@ import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.example.diagnostics.CrashDiagnosticsManager
+import com.example.diagnostics.DiagnosticCategory
+import com.example.diagnostics.DiagnosticSeverity
 import com.example.model.InstalledAppCandidate
 
 object InstalledAppDiscoveryManager {
+
+    private const val MAX_ICON_PX = 96
 
     private val essentialSystemPackages = setOf(
         "com.android.settings",
@@ -39,44 +44,59 @@ object InstalledAppDiscoveryManager {
         context: Context,
         existingPackages: Set<String>
     ): List<InstalledAppCandidate> {
-        val pm = context.packageManager
+        val pm = context.packageManager ?: return emptyList()
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val homeLauncherPackage = resolveDefaultHomePackage(pm)
 
-        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0L))
-        } else {
-            @Suppress("DEPRECATION")
-            pm.queryIntentActivities(launcherIntent, 0)
+        val resolved = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launcherIntent, 0)
+            }
+        }.getOrElse { err ->
+            CrashDiagnosticsManager.recordEvent(
+                context = context,
+                category = DiagnosticCategory.APP_DISCOVERY,
+                severity = DiagnosticSeverity.HIGH,
+                source = "InstalledAppDiscoveryManager.discoverLaunchableApps",
+                message = "PackageManager queryIntentActivities failed: ${err.message}",
+                throwable = err
+            )
+            return emptyList()
         }
 
         val seen = HashSet<String>()
         val candidates = ArrayList<InstalledAppCandidate>(resolved.size)
 
         for (info in resolved) {
-            val activityInfo = info.activityInfo ?: continue
-            val pkg = activityInfo.packageName ?: continue
-            if (!seen.add(pkg)) continue
-            if (pkg == context.packageName) continue
-            if (pkg == homeLauncherPackage) continue
-            if (pkg in essentialSystemPackages) continue
+            runCatching {
+                val activityInfo = info.activityInfo ?: return@runCatching
+                val pkg = activityInfo.packageName ?: return@runCatching
+                if (!seen.add(pkg)) return@runCatching
+                if (pkg == context.packageName) return@runCatching
+                if (pkg == homeLauncherPackage) return@runCatching
+                if (pkg in essentialSystemPackages) return@runCatching
 
-            val appInfo = activityInfo.applicationInfo
-            val label = runCatching { info.loadLabel(pm)?.toString()?.trim() }.getOrNull()
-                .takeUnless { it.isNullOrBlank() } ?: pkg
-            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                val appInfo = activityInfo.applicationInfo
+                val label = runCatching { info.loadLabel(pm)?.toString()?.trim() }.getOrNull()
+                    .takeUnless { it.isNullOrBlank() } ?: pkg
+                val isSystem = appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                val category = if (appInfo != null) resolveCategoryLabel(appInfo) else "App"
 
-            candidates.add(
-                InstalledAppCandidate(
-                    packageName = pkg,
-                    appName = label,
-                    categoryLabel = resolveCategoryLabel(appInfo),
-                    isSystemApp = isSystem,
-                    alreadyAdded = pkg in existingPackages,
-                    isSelectable = true,
-                    unavailableReason = null
+                candidates.add(
+                    InstalledAppCandidate(
+                        packageName = pkg,
+                        appName = label,
+                        categoryLabel = category,
+                        isSystemApp = isSystem,
+                        alreadyAdded = pkg in existingPackages,
+                        isSelectable = true,
+                        unavailableReason = null
+                    )
                 )
-            )
+            }
         }
 
         return candidates.sortedWith(
@@ -90,7 +110,7 @@ object InstalledAppDiscoveryManager {
         if (packageName == context.packageName || packageName in essentialSystemPackages) {
             return false
         }
-        val pm = context.packageManager
+        val pm = context.packageManager ?: return false
         return runCatching {
             val launchIntent = pm.getLaunchIntentForPackage(packageName)
             if (launchIntent != null) {
@@ -109,7 +129,7 @@ object InstalledAppDiscoveryManager {
 
     fun resolveAppMetadata(context: Context, packageName: String): Pair<String, String>? {
         if (!isPackageInstalledAndLaunchable(context, packageName)) return null
-        val pm = context.packageManager
+        val pm = context.packageManager ?: return null
         return runCatching {
             val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0L))
@@ -125,14 +145,30 @@ object InstalledAppDiscoveryManager {
 
     fun loadAppIconBitmap(context: Context, packageName: String): ImageBitmap? {
         iconCache.get(packageName)?.let { return it }
-        val drawable = runCatching {
-            context.packageManager.getApplicationIcon(packageName)
-        }.getOrNull() ?: return null
+        return try {
+            val drawable = runCatching {
+                context.packageManager.getApplicationIcon(packageName)
+            }.getOrNull() ?: return null
 
-        val bitmap = drawableToBitmap(drawable) ?: return null
-        val imageBitmap = bitmap.asImageBitmap()
-        iconCache.put(packageName, imageBitmap)
-        return imageBitmap
+            val bitmap = drawableToBitmap(drawable) ?: return null
+            if (bitmap.isRecycled) return null
+            val imageBitmap = bitmap.asImageBitmap()
+            iconCache.put(packageName, imageBitmap)
+            imageBitmap
+        } catch (oom: OutOfMemoryError) {
+            iconCache.evictAll()
+            CrashDiagnosticsManager.recordEvent(
+                context = context,
+                category = DiagnosticCategory.APP_DISCOVERY,
+                severity = DiagnosticSeverity.HIGH,
+                source = "InstalledAppDiscoveryManager.loadAppIconBitmap",
+                message = "OutOfMemoryError loading icon for $packageName; cleared icon cache",
+                throwable = oom
+            )
+            null
+        } catch (t: Throwable) {
+            null
+        }
     }
 
     fun clearIconCache() {
@@ -153,13 +189,23 @@ object InstalledAppDiscoveryManager {
     }
 
     private fun drawableToBitmap(drawable: Drawable): Bitmap? {
-        if (drawable is BitmapDrawable && drawable.bitmap != null) {
-            return drawable.bitmap
+        if (drawable is BitmapDrawable) {
+            val src = drawable.bitmap
+            if (src == null || src.isRecycled) return null
+            if (src.width <= MAX_ICON_PX && src.height <= MAX_ICON_PX) {
+                return src
+            }
+            return runCatching {
+                val scale = minOf(MAX_ICON_PX.toFloat() / src.width, MAX_ICON_PX.toFloat() / src.height)
+                val targetW = (src.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (src.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(src, targetW, targetH, true)
+            }.getOrNull()
         }
-        val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: 96
-        val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: 96
+        val width = (drawable.intrinsicWidth.takeIf { it > 0 } ?: MAX_ICON_PX).coerceAtMost(MAX_ICON_PX)
+        val height = (drawable.intrinsicHeight.takeIf { it > 0 } ?: MAX_ICON_PX).coerceAtMost(MAX_ICON_PX)
         return runCatching {
-            val bmp = Bitmap.createBitmap(width.coerceAtMost(192), height.coerceAtMost(192), Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             drawable.setBounds(0, 0, canvas.width, canvas.height)
             drawable.draw(canvas)

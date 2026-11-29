@@ -5,6 +5,9 @@ import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.StrictLockBlockActivity
+import com.example.diagnostics.CrashDiagnosticsManager
+import com.example.diagnostics.DiagnosticCategory
+import com.example.diagnostics.DiagnosticSeverity
 import com.example.security.OxamSecureStore
 import com.example.session.ProtectionSessionManager
 
@@ -14,10 +17,25 @@ class OxamAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        val store = OxamSecureStore(applicationContext)
-        store.restoreIntoRepository()
-        OxamShieldRepository.setServiceConnected(true)
-        ProtectionSessionManager.reconcileFromStore(applicationContext, store)
+        runCatching {
+            val store = OxamSecureStore(applicationContext)
+            store.restoreIntoRepository()
+            OxamShieldRepository.setServiceConnected(true)
+            ProtectionSessionManager.reconcileFromStore(
+                context = applicationContext,
+                store = store,
+                syncForegroundService = true
+            )
+        }.onFailure { err ->
+            CrashDiagnosticsManager.recordEvent(
+                context = applicationContext,
+                category = DiagnosticCategory.SERVICE_FAILURE,
+                severity = DiagnosticSeverity.HIGH,
+                source = "OxamAccessibilityService.onServiceConnected",
+                message = "Service initialization error: ${err.message}",
+                throwable = err
+            )
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -45,8 +63,8 @@ class OxamAccessibilityService : AccessibilityService() {
 
         // Strict Mode settings tamper guard
         if (config.strictModeEnabled && pkg == SETTINGS_PACKAGE) {
-            val root = rootInActiveWindow
-            if (root != null && containsOxamAdminTamperText(root)) {
+            val root = runCatching { rootInActiveWindow }.getOrNull()
+            if (root != null && runCatching { containsOxamAdminTamperText(root) }.getOrDefault(false)) {
                 lastInterceptTimestampMillis = now
                 OxamShieldRepository.recordAntiBypassIntercept("Strict Mode blocked Settings modification attempt")
                 launchBlockOverlay(pkg, "Strict Mode is protecting your active focus session.")
@@ -57,7 +75,7 @@ class OxamAccessibilityService : AccessibilityService() {
         // Full App Block check
         if (pkg in config.fullBlockedPackages) {
             lastInterceptTimestampMillis = now
-            val appName = resolveFriendlyAppName(pkg)
+            val appName = OxamShieldRepository.resolveAppName(pkg)
             OxamShieldRepository.recordBlockedAttempt(
                 packageName = pkg,
                 appName = appName,
@@ -70,18 +88,18 @@ class OxamAccessibilityService : AccessibilityService() {
 
         // Short-form reel/shorts/spotlight check
         if (pkg in config.shortFormBlockedPackages) {
-            val root = rootInActiveWindow ?: return
-            val detectedSurface = detectShortFormSurface(pkg, root)
+            val root = runCatching { rootInActiveWindow }.getOrNull() ?: return
+            val detectedSurface = runCatching { detectShortFormSurface(pkg, root) }.getOrNull()
             if (detectedSurface != null) {
                 lastInterceptTimestampMillis = now
-                val appName = resolveFriendlyAppName(pkg)
+                val appName = OxamShieldRepository.resolveAppName(pkg)
                 OxamShieldRepository.recordBlockedAttempt(
                     packageName = pkg,
                     appName = appName,
                     surfaceLabel = detectedSurface,
                     wasStrictModeBlock = config.strictModeEnabled
                 )
-                performGlobalAction(GLOBAL_ACTION_BACK)
+                runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }
             }
         }
     }
@@ -116,25 +134,30 @@ class OxamAccessibilityService : AccessibilityService() {
         while (queue.isNotEmpty() && visited < 64) {
             val node = queue.removeFirst()
             visited++
-            val viewId = node.viewIdResourceName?.lowercase().orEmpty()
-            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-            val text = node.text?.toString()?.lowercase().orEmpty()
-            for (token in indicators) {
-                if (viewId.contains(token) || (token == "shorts" && desc.contains("shorts") && node.isSelected)) {
-                    return when (packageName) {
-                        "com.instagram.android" -> "Reels"
-                        "com.google.android.youtube" -> "Shorts"
-                        "com.snapchat.android" -> "Spotlight"
-                        else -> "Short Video"
+            val match = runCatching {
+                val viewId = node.viewIdResourceName?.lowercase().orEmpty()
+                val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+                val text = node.text?.toString()?.lowercase().orEmpty()
+                for (token in indicators) {
+                    if (viewId.contains(token) || (token == "shorts" && desc.contains("shorts") && node.isSelected)) {
+                        return@runCatching when (packageName) {
+                            "com.instagram.android" -> "Reels"
+                            "com.google.android.youtube" -> "Shorts"
+                            "com.snapchat.android" -> "Spotlight"
+                            else -> "Short Video"
+                        }
+                    }
+                    if (packageName.contains("musically") && text == "for you" && node.isSelected) {
+                        return@runCatching "For You"
                     }
                 }
-                if (packageName.contains("musically") && text == "for you" && node.isSelected) {
-                    return "For You"
+                val count = node.childCount
+                for (i in 0 until count) {
+                    node.getChild(i)?.let { queue.add(it) }
                 }
-            }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
-            }
+                null
+            }.getOrNull()
+            if (match != null) return match
         }
         return null
     }
@@ -146,13 +169,18 @@ class OxamAccessibilityService : AccessibilityService() {
         while (queue.isNotEmpty() && visited < 48) {
             val node = queue.removeFirst()
             visited++
-            val text = node.text?.toString()?.lowercase().orEmpty()
-            if (text.contains("oxam") && (text.contains("force stop") || text.contains("uninstall") || text.contains("deactivate"))) {
-                return true
-            }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
-            }
+            val detected = runCatching {
+                val text = node.text?.toString()?.lowercase().orEmpty()
+                if (text.contains("oxam") && (text.contains("force stop") || text.contains("uninstall") || text.contains("deactivate"))) {
+                    return@runCatching true
+                }
+                val count = node.childCount
+                for (i in 0 until count) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+                false
+            }.getOrDefault(false)
+            if (detected) return true
         }
         return false
     }
@@ -163,14 +191,18 @@ class OxamAccessibilityService : AccessibilityService() {
             putExtra(StrictLockBlockActivity.EXTRA_BLOCKED_PACKAGE, pkg)
             putExtra(StrictLockBlockActivity.EXTRA_BLOCK_REASON, reason)
         }
-        runCatching { startActivity(intent) }
-    }
-
-    private fun resolveFriendlyAppName(packageName: String): String {
-        val storeMatch = OxamSecureStore(applicationContext).readProtectedApps()
-            .firstOrNull { it.packageName == packageName }?.appName
-        if (!storeMatch.isNullOrBlank()) return storeMatch
-        return packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+        val launchResult = runCatching { startActivity(intent) }
+        if (launchResult.isFailure) {
+            CrashDiagnosticsManager.recordEvent(
+                context = applicationContext,
+                category = DiagnosticCategory.SERVICE_FAILURE,
+                severity = DiagnosticSeverity.MEDIUM,
+                source = "OxamAccessibilityService.launchBlockOverlay",
+                message = "Background activity launch blocked by OS/OEM for $pkg; falling back to HOME action",
+                throwable = launchResult.exceptionOrNull()
+            )
+            runCatching { performGlobalAction(GLOBAL_ACTION_HOME) }
+        }
     }
 
     companion object {

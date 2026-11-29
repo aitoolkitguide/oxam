@@ -25,6 +25,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -46,31 +49,32 @@ import com.example.ui.theme.OxamTheme
 
 class StrictLockBlockActivity : ComponentActivity() {
 
+    private var blockedPackageState by mutableStateOf("")
+    private var blockReasonState by mutableStateOf(DEFAULT_BLOCK_REASON)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val blockedPkg = intent.getStringExtra(EXTRA_BLOCKED_PACKAGE).orEmpty()
-        val reason = intent.getStringExtra(EXTRA_BLOCK_REASON)
-            ?: "This application is currently protected by your active Oxam focus session."
+        applyIntentExtras(intent)
 
         setContent {
             OxamTheme {
                 StrictLockOverlayScreen(
-                    blockedPackage = blockedPkg,
-                    reason = reason,
+                    blockedPackage = blockedPackageState,
+                    reason = blockReasonState,
                     onGoHome = {
                         val homeIntent = Intent(Intent.ACTION_MAIN).apply {
                             addCategory(Intent.CATEGORY_HOME)
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK
                         }
-                        startActivity(homeIntent)
+                        runCatching { startActivity(homeIntent) }
                         finish()
                     },
                     onOpenOxam = {
                         val mainIntent = Intent(this, MainActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                         }
-                        startActivity(mainIntent)
+                        runCatching { startActivity(mainIntent) }
                         finish()
                     }
                 )
@@ -78,9 +82,24 @@ class StrictLockBlockActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applyIntentExtras(intent)
+    }
+
+    private fun applyIntentExtras(sourceIntent: Intent?) {
+        blockedPackageState = sourceIntent?.getStringExtra(EXTRA_BLOCKED_PACKAGE).orEmpty()
+        blockReasonState = sourceIntent?.getStringExtra(EXTRA_BLOCK_REASON)
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_BLOCK_REASON
+    }
+
     companion object {
         const val EXTRA_BLOCKED_PACKAGE = "extra_blocked_package"
         const val EXTRA_BLOCK_REASON = "extra_block_reason"
+        private const val DEFAULT_BLOCK_REASON =
+            "This application is currently protected by your active Oxam focus session."
     }
 }
 

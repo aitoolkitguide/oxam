@@ -33,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +68,12 @@ fun InstalledAppsScreen(
 ) {
     val haptics = LocalHapticFeedbackManager.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
+
+    LaunchedEffect(uiState.appDiscoveryState) {
+        if (uiState.appDiscoveryState == AppDiscoveryState.IDLE) {
+            onRefreshApps()
+        }
+    }
 
     BackHandler(onBack = onBack)
 

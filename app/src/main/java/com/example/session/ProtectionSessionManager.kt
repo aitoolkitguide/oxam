@@ -13,8 +13,11 @@ import com.example.service.OxamNotificationHelper
 import com.example.service.OxamPermissionChecker
 import com.example.service.OxamShieldRepository
 import com.example.service.ProtectionForegroundService
+import kotlin.math.abs
 
 object ProtectionSessionManager {
+
+    private const val PERIODIC_PERSIST_INTERVAL_MS = 15_000L
 
     fun computeRemainingSeconds(
         session: ProtectionSession,
@@ -152,7 +155,8 @@ object ProtectionSessionManager {
         store: OxamSecureStore,
         nowMillis: Long = System.currentTimeMillis(),
         elapsedRealtimeMillis: Long = SystemClock.elapsedRealtime(),
-        isPostReboot: Boolean = false
+        isPostReboot: Boolean = false,
+        syncForegroundService: Boolean = false
     ): ProtectionSession {
         val current = store.readProtectionSession()
         val apps = store.readProtectedApps()
@@ -161,7 +165,7 @@ object ProtectionSessionManager {
             return current.copy(lastReconciledAtMillis = nowMillis)
         }
 
-        val effectiveSession = if (isPostReboot) {
+        val effectiveSession = if (isPostReboot && !current.startedBeforeReboot) {
             current.copy(startedBeforeReboot = true)
         } else {
             current
@@ -206,24 +210,37 @@ object ProtectionSessionManager {
             }
         }
 
+        val statusChanged = nextStatus != current.sessionStatus ||
+            failureReason != current.failureReason ||
+            effectiveSession.startedBeforeReboot != current.startedBeforeReboot
+        val shouldPersistPeriodic = statusChanged ||
+            isPostReboot ||
+            abs(nowMillis - current.lastReconciledAtMillis) >= PERIODIC_PERSIST_INTERVAL_MS
+
         val updated = effectiveSession.copy(
             sessionStatus = nextStatus,
-            lastReconciledAtMillis = nowMillis,
+            lastReconciledAtMillis = if (shouldPersistPeriodic) nowMillis else current.lastReconciledAtMillis,
             failureReason = failureReason
         )
 
-        store.saveProtectionSession(updated)
+        if (shouldPersistPeriodic) {
+            store.saveProtectionSession(updated)
+        }
+
         if (isPostReboot) {
             store.markBootRestored(nowMillis)
             OxamShieldRepository.setLastBootRestored(nowMillis)
         }
 
-        OxamShieldRepository.synchronizeAppsAndSession(
-            apps = apps,
-            sessionStatus = nextStatus,
-            strictModeEnabled = updated.strictModeEnabled,
-            targetEndTimeMillis = updated.targetEndTime
-        )
+        val repoConfig = OxamShieldRepository.config.value
+        if (statusChanged || isPostReboot || repoConfig.sessionStatus != nextStatus) {
+            OxamShieldRepository.synchronizeAppsAndSession(
+                apps = apps,
+                sessionStatus = nextStatus,
+                strictModeEnabled = updated.strictModeEnabled,
+                targetEndTimeMillis = updated.targetEndTime
+            )
+        }
 
         val updatedApps = apps.map { app ->
             when {
@@ -235,9 +252,14 @@ object ProtectionSessionManager {
                 else -> app.copy(protectionStatus = AppProtectionStatus.PAUSED)
             }
         }
-        store.saveProtectedApps(updatedApps)
+        if (updatedApps != apps) {
+            store.saveProtectedApps(updatedApps)
+        }
 
-        if (nextStatus == SessionLifecycleState.DEGRADED && store.readSnapshot().statusNotificationsEnabled) {
+        if (nextStatus == SessionLifecycleState.DEGRADED &&
+            current.sessionStatus != SessionLifecycleState.DEGRADED &&
+            store.readSnapshot().statusNotificationsEnabled
+        ) {
             OxamNotificationHelper.postSessionStatusNotification(
                 context = context,
                 notificationId = 2050,
@@ -246,7 +268,17 @@ object ProtectionSessionManager {
             )
         }
 
-        ProtectionForegroundService.startOrUpdate(context, updated)
+        if (syncForegroundService || statusChanged) {
+            val fgsStarted = ProtectionForegroundService.startOrUpdate(context, updated)
+            if (!fgsStarted && isPostReboot && store.readSnapshot().statusNotificationsEnabled) {
+                OxamNotificationHelper.postSessionStatusNotification(
+                    context = context,
+                    notificationId = 2052,
+                    title = "Oxam Session Resumed",
+                    body = "Tap to open Oxam and keep your active protection timer visible."
+                )
+            }
+        }
         return updated
     }
 

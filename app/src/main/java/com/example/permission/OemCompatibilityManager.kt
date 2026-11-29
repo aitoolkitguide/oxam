@@ -50,6 +50,15 @@ object OemCompatibilityManager {
                     "Open iManager / App Info -> Battery -> High background power consumption"
                 )
             )
+            normalized.contains("motorola") || normalized.contains("moto") -> OemGuidance(
+                family = OemFamily.MOTOROLA,
+                autostartSupported = false,
+                securityAppRestrictionNote = "Set Oxam Battery usage to Unrestricted to avoid Moto background throttling.",
+                manualSteps = listOf(
+                    "Open Settings -> Apps -> Oxam -> App battery usage",
+                    "Select Unrestricted"
+                )
+            )
             normalized.contains("google") -> OemGuidance(
                 family = OemFamily.STOCK_GOOGLE,
                 autostartSupported = false,

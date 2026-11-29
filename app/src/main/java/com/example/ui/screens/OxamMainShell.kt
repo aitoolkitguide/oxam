@@ -38,8 +38,10 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,11 +70,21 @@ import com.example.viewmodel.OxamViewModel
 fun OxamMainShell(
     uiState: OxamUiState,
     viewModel: OxamViewModel,
-    onNavigateToPermissions: () -> Unit,
+    onNavigateToPermissions: (com.example.permission.OnboardingStep?) -> Unit,
     onLaunchDeviceAdmin: () -> Unit
 ) {
     val context = LocalContext.current
-    val tabBackStack = rememberSaveable { mutableStateListOf(OxamMainTab.HOME.name) }
+    val tabBackStack = rememberSaveable(
+        saver = listSaver(
+            save = { it.toList() },
+            restore = { saved ->
+                if (saved.isEmpty()) mutableStateListOf(OxamMainTab.HOME.name)
+                else saved.toMutableStateList()
+            }
+        )
+    ) {
+        mutableStateListOf(OxamMainTab.HOME.name)
+    }
     val currentTab = tabBackStack.lastOrNull()?.let {
         runCatching { OxamMainTab.valueOf(it) }.getOrNull()
     } ?: OxamMainTab.HOME
@@ -189,7 +201,7 @@ fun OxamMainShell(
                     OxamMainTab.SETTINGS -> SettingsScreen(
                         uiState = uiState,
                         viewModel = viewModel,
-                        onOpenPermissions = onNavigateToPermissions,
+                        onOpenPermissions = { onNavigateToPermissions(null) },
                         onLaunchDeviceAdmin = onLaunchDeviceAdmin
                     )
                 }

@@ -14,7 +14,18 @@ import android.os.Process
 import android.provider.Settings
 import android.text.TextUtils
 import androidx.core.content.ContextCompat
+import com.example.diagnostics.CrashDiagnosticsManager
+import com.example.diagnostics.DiagnosticCategory
+import com.example.diagnostics.DiagnosticSeverity
+import com.example.permission.IntentAvailabilityStatus
 import java.util.Calendar
+
+data class SettingsLaunchResult(
+    val launched: Boolean,
+    val usedFallback: Boolean = false,
+    val resolvedDescription: String? = null,
+    val errorReason: String? = null
+)
 
 object OxamPermissionChecker {
 
@@ -82,6 +93,45 @@ object OxamPermissionChecker {
         return runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
     }
 
+    fun checkIntentAvailability(context: Context, candidates: List<Intent>): IntentAvailabilityStatus {
+        val pm = context.packageManager ?: return IntentAvailabilityStatus.UNAVAILABLE
+        candidates.forEachIndexed { index, intent ->
+            val resolved = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+                }
+            }.getOrNull()
+            if (resolved != null) {
+                return if (index == 0) IntentAvailabilityStatus.AVAILABLE else IntentAvailabilityStatus.FALLBACK_AVAILABLE
+            }
+        }
+        return IntentAvailabilityStatus.UNAVAILABLE
+    }
+
+    fun accessibilityIntentAvailability(context: Context): IntentAvailabilityStatus {
+        return checkIntentAvailability(
+            context,
+            listOf(
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+                appDetailsIntent(context)
+            )
+        )
+    }
+
+    fun usageAccessIntentAvailability(context: Context): IntentAvailabilityStatus {
+        return checkIntentAvailability(
+            context,
+            buildUsageAccessCandidateIntents(context) + listOf(
+                Intent(Settings.ACTION_SECURITY_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS)
+            )
+        )
+    }
+
     fun queryTodayTargetUsageMinutes(
         context: Context,
         targetPackages: Set<String>
@@ -115,37 +165,170 @@ object OxamPermissionChecker {
     }
 
     fun openAccessibilitySettings(context: Context): Boolean {
-        return launchSettingsIntent(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        return openAccessibilitySettingsWithResult(context).launched
+    }
+
+    fun openAccessibilitySettingsWithResult(context: Context): SettingsLaunchResult {
+        return launchFirstResolvable(
+            context = context,
+            source = "AccessibilitySettings",
+            intents = listOf(
+                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS) to "Android Accessibility Settings",
+                Intent(Settings.ACTION_SETTINGS) to "Device Settings (open Accessibility -> Oxam)",
+                appDetailsIntent(context) to "Oxam App Info"
+            )
+        )
     }
 
     fun openAppDetailsForRestrictedSettings(context: Context): Boolean {
-        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", context.packageName, null)
-        }
-        return launchSettingsIntent(context, intent)
+        return openAppDetailsForRestrictedSettingsWithResult(context).launched
+    }
+
+    fun openAppDetailsForRestrictedSettingsWithResult(context: Context): SettingsLaunchResult {
+        return launchFirstResolvable(
+            context = context,
+            source = "RestrictedSettingsAppInfo",
+            intents = listOf(
+                appDetailsIntent(context) to "Oxam App Info",
+                Intent(Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS) to "Installed Applications Settings",
+                Intent(Settings.ACTION_SETTINGS) to "Device Settings"
+            )
+        )
     }
 
     fun openUsageAccessSettings(context: Context): Boolean {
-        return launchSettingsIntent(context, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+        return openUsageAccessSettingsWithResult(context).launched
+    }
+
+    fun openUsageAccessSettingsWithResult(context: Context): SettingsLaunchResult {
+        val candidates = buildUsageAccessCandidateIntents(context)
+            .map { it to "Usage Access Settings" } + listOf(
+            Intent(Settings.ACTION_SECURITY_SETTINGS) to "Security & Privacy Settings",
+            appDetailsIntent(context) to "Oxam App Info",
+            Intent(Settings.ACTION_SETTINGS) to "Device Settings"
+        )
+        return launchFirstResolvable(
+            context = context,
+            source = "UsageAccessSettings",
+            intents = candidates
+        )
     }
 
     fun openBatteryOptimizationSettings(context: Context): Boolean {
+        return openBatteryOptimizationSettingsWithResult(context).launched
+    }
+
+    fun openBatteryOptimizationSettingsWithResult(context: Context): SettingsLaunchResult {
         val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
             data = Uri.parse("package:${context.packageName}")
         }
-        return launchSettingsIntent(context, directIntent) ||
-            launchSettingsIntent(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        return launchFirstResolvable(
+            context = context,
+            source = "BatteryOptimizationSettings",
+            intents = listOf(
+                directIntent to "Direct Battery Exemption Prompt",
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) to "Battery Optimization List",
+                appDetailsIntent(context) to "Oxam App Info -> Battery",
+                Intent(Settings.ACTION_SETTINGS) to "Device Settings"
+            )
+        )
     }
 
     fun openNotificationSettings(context: Context): Boolean {
+        return openNotificationSettingsWithResult(context).launched
+    }
+
+    fun openNotificationSettingsWithResult(context: Context): SettingsLaunchResult {
         val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
             putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
         }
-        return launchSettingsIntent(context, intent) || openAppDetailsForRestrictedSettings(context)
+        return launchFirstResolvable(
+            context = context,
+            source = "NotificationSettings",
+            intents = listOf(
+                intent to "Oxam Notification Settings",
+                appDetailsIntent(context) to "Oxam App Info -> Notifications"
+            )
+        )
     }
 
     fun openOemBackgroundSettings(context: Context): Boolean {
-        return openAppDetailsForRestrictedSettings(context)
+        return openOemBackgroundSettingsWithResult(context).launched
+    }
+
+    fun openOemBackgroundSettingsWithResult(context: Context): SettingsLaunchResult {
+        val manufacturer = (Build.MANUFACTURER ?: "").lowercase()
+        val oemIntents = mutableListOf<Pair<Intent, String>>()
+
+        when {
+            manufacturer.contains("xiaomi") || manufacturer.contains("redmi") || manufacturer.contains("poco") -> {
+                oemIntents.add(
+                    Intent().setComponent(
+                        ComponentName(
+                            "com.miui.securitycenter",
+                            "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                        )
+                    ) to "Xiaomi Autostart Manager"
+                )
+            }
+            manufacturer.contains("oppo") || manufacturer.contains("realme") -> {
+                oemIntents.add(
+                    Intent().setComponent(
+                        ComponentName(
+                            "com.coloros.safecenter",
+                            "com.coloros.safecenter.permission.startup.StartupAppListActivity"
+                        )
+                    ) to "ColorOS Startup Manager"
+                )
+                oemIntents.add(
+                    Intent().setComponent(
+                        ComponentName(
+                            "com.oplus.safecenter",
+                            "com.oplus.safecenter.permission.startup.StartupAppListActivity"
+                        )
+                    ) to "Oplus Startup Manager"
+                )
+            }
+            manufacturer.contains("vivo") || manufacturer.contains("iqoo") -> {
+                oemIntents.add(
+                    Intent().setComponent(
+                        ComponentName(
+                            "com.iqoo.secure",
+                            "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"
+                        )
+                    ) to "vivo Background Whitelist"
+                )
+            }
+            manufacturer.contains("oneplus") -> {
+                oemIntents.add(
+                    Intent().setComponent(
+                        ComponentName(
+                            "com.oneplus.security",
+                            "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"
+                        )
+                    ) to "OnePlus Auto-launch Manager"
+                )
+            }
+            manufacturer.contains("samsung") -> {
+                oemIntents.add(
+                    Intent().setComponent(
+                        ComponentName(
+                            "com.samsung.android.lool",
+                            "com.samsung.android.sm.ui.battery.BatteryActivity"
+                        )
+                    ) to "Samsung Device Care Battery"
+                )
+            }
+        }
+
+        oemIntents.add(appDetailsIntent(context) to "Oxam App Info")
+        oemIntents.add(Intent(Settings.ACTION_SETTINGS) to "Device Settings")
+
+        return launchFirstResolvable(
+            context = context,
+            source = "OemBackgroundSettings",
+            intents = oemIntents
+        )
     }
 
     fun openOverlaySettings(context: Context): Boolean {
@@ -153,14 +336,107 @@ object OxamPermissionChecker {
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
             Uri.parse("package:${context.packageName}")
         )
-        return launchSettingsIntent(context, intent) || openAppDetailsForRestrictedSettings(context)
+        return launchFirstResolvable(
+            context = context,
+            source = "OverlaySettings",
+            intents = listOf(
+                intent to "Overlay Permission Settings",
+                appDetailsIntent(context) to "Oxam App Info"
+            )
+        ).launched
     }
 
-    private fun launchSettingsIntent(context: Context, intent: Intent): Boolean {
-        return runCatching {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
+    private fun buildUsageAccessCandidateIntents(context: Context): List<Intent> {
+        val list = mutableListOf<Intent>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            list.add(
+                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                }
+            )
+        }
+        list.add(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+        return list
+    }
+
+    private fun appDetailsIntent(context: Context): Intent {
+        return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+    }
+
+    private fun launchFirstResolvable(
+        context: Context,
+        source: String,
+        intents: List<Pair<Intent, String>>
+    ): SettingsLaunchResult {
+        val pm = context.packageManager
+        var lastError: String? = null
+
+        intents.forEachIndexed { index, (rawIntent, label) ->
+            val intent = Intent(rawIntent).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val canResolve = if (pm != null) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        pm.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+                    }
+                }.getOrNull() != null
+            } else {
+                true
+            }
+
+            if (canResolve) {
+                val attempt = runCatching { context.startActivity(intent) }
+                if (attempt.isSuccess) {
+                    val usedFallback = index > 0
+                    if (usedFallback) {
+                        CrashDiagnosticsManager.recordEvent(
+                            context = context,
+                            category = DiagnosticCategory.PERMISSION_FAILURE,
+                            severity = DiagnosticSeverity.INFO,
+                            source = source,
+                            message = "Primary Settings screen unavailable; opened fallback: $label"
+                        )
+                    }
+                    return SettingsLaunchResult(
+                        launched = true,
+                        usedFallback = usedFallback,
+                        resolvedDescription = label
+                    )
+                } else {
+                    lastError = attempt.exceptionOrNull()?.message ?: "Unable to open $label"
+                }
+            }
+        }
+
+        // Last-resort direct start attempt on the primary intent (in case custom ROM package visibility hides resolveActivity)
+        intents.firstOrNull()?.let { (rawIntent, label) ->
+            val fallbackAttempt = runCatching {
+                context.startActivity(Intent(rawIntent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            if (fallbackAttempt.isSuccess) {
+                return SettingsLaunchResult(launched = true, usedFallback = true, resolvedDescription = label)
+            }
+            lastError = fallbackAttempt.exceptionOrNull()?.message ?: lastError
+        }
+
+        val finalReason = lastError ?: "No compatible Android Settings screen found on this device."
+        CrashDiagnosticsManager.recordEvent(
+            context = context,
+            category = DiagnosticCategory.PERMISSION_FAILURE,
+            severity = DiagnosticSeverity.HIGH,
+            source = source,
+            message = "Settings navigation failed: $finalReason"
+        )
+        return SettingsLaunchResult(
+            launched = false,
+            usedFallback = false,
+            errorReason = finalReason
+        )
     }
 }

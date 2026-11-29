@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.model.OxamUiState
@@ -299,7 +300,75 @@ fun SettingsScreen(
             )
         }
 
-        // 5. SUPPORT
+        // 5. DIAGNOSTICS & COMPATIBILITY
+        val compat = uiState.compatibilitySummary
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        ClayCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_diagnostics_card")
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "LOCAL DIAGNOSTICS",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MavlyCoolGray
+                )
+                OxamStatusBadge(
+                    text = if (uiState.diagnosticEvents.isEmpty()) "0 ERRORS" else "${uiState.diagnosticEvents.size} EVENTS",
+                    isAccent = uiState.diagnosticEvents.isNotEmpty()
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            if (compat != null) {
+                Text(
+                    text = "Android ${compat.androidRelease} (SDK ${compat.sdkInt}) • ${compat.manufacturer} ${compat.model}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MavlyDeepSlate
+                )
+                Text(
+                    text = "Build ${compat.versionName} (${compat.versionCode}) • minSDK ${compat.minSdk} / targetSDK ${compat.targetSdk} • ${compat.installOrigin}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MavlyCoolGray
+                )
+            }
+            if (uiState.diagnosticEvents.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val dateFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.US) }
+                uiState.diagnosticEvents.take(5).forEach { ev ->
+                    Text(
+                        text = "[${dateFmt.format(Date(ev.timestampMillis))}] ${ev.category.label}: ${ev.message}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MavlyDeepSlate,
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OxamSecondaryButton(
+                    text = "Copy Report",
+                    onClick = {
+                        clipboard.setText(
+                            androidx.compose.ui.text.AnnotatedString(viewModel.exportDiagnosticReportText())
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                OxamSecondaryButton(
+                    text = "Clear Logs",
+                    onClick = { viewModel.clearDiagnostics() },
+                    enabled = uiState.diagnosticEvents.isNotEmpty(),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // 6. SUPPORT
         ClayCard(modifier = Modifier.fillMaxWidth()) {
             Text(
                 text = "SUPPORT",
@@ -357,7 +426,7 @@ fun SettingsScreen(
             text = {
                 val body = when (activeSupport) {
                     SupportDialogKind.HELP ->
-                        "To ensure reliable app blocking:\n• Keep Oxam Accessibility Service enabled.\n• Set battery optimization to Unrestricted.\n• For sideloaded installs on Android 13+, allow restricted settings in App Info first."
+                        "To ensure reliable app blocking:\n• Keep Oxam Accessibility Protection enabled.\n• Set battery optimization to Unrestricted.\n• On Android 13+, if Android greys out the Accessibility switch with a Restricted Settings notice, authorize it once in App Info (⋮ -> Allow restricted settings)."
                     SupportDialogKind.PRIVACY ->
                         "Oxam stores your selected app list, timer state, and session history strictly on your device using Android EncryptedSharedPreferences. No cloud telemetry or third-party tracking is collected."
                     SupportDialogKind.TERMS ->

@@ -3,11 +3,13 @@ package com.example
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.clock.ClockStyleId
 import com.example.model.ActivityLoadState
@@ -116,12 +118,12 @@ class OxamUiAndNavigationTest {
     }
 
     @Test
-    fun clockStudioShowsDiscardConfirmationOnBackWhenUnsaved() {
+    fun clockStudioExitsImmediatelyOnBackWhenUnchanged() {
         var backCalled = false
         composeRule.setContent {
             OxamTheme {
                 ClockStudioScreen(
-                    savedClockStyle = ClockStyleId.CLASSIC_MINIMAL,
+                    savedClockStyle = ClockStyleId.MINIMAL,
                     onSaveClock = {},
                     onBack = { backCalled = true }
                 )
@@ -129,26 +131,31 @@ class OxamUiAndNavigationTest {
         }
 
         // Tapping back when preview matches saved clock exits immediately
-        composeRule.onNodeWithContentDescription("Back to Oxam").performClick()
+        composeRule.onNodeWithTag("clock_studio_back_button").performClick()
         assertTrue(backCalled)
+    }
 
-        // Now test when a different clock is previewed
-        backCalled = false
+    @Test
+    fun clockStudioShowsDiscardConfirmationOnBackWhenUnsaved() {
+        var backCalled = false
         composeRule.setContent {
             OxamTheme {
                 ClockStudioScreen(
-                    savedClockStyle = ClockStyleId.CLASSIC_MINIMAL,
+                    savedClockStyle = ClockStyleId.MINIMAL,
                     onSaveClock = {},
                     onBack = { backCalled = true }
                 )
             }
         }
 
-        // Tap a different clock card (e.g. Neon Pulse)
-        composeRule.onNodeWithTag("clock_card_neon_pulse").performClick()
+        // Scroll to and tap a different clock card (e.g. Pulse)
+        composeRule.onNodeWithTag("clock_studio_grid")
+            .performScrollToNode(hasTestTag("clock_card_${ClockStyleId.PULSE.id}"))
+        composeRule.onNodeWithTag("clock_card_${ClockStyleId.PULSE.id}").performClick()
+        composeRule.waitForIdle()
 
         // Tap back arrow
-        composeRule.onNodeWithContentDescription("Back to Oxam").performClick()
+        composeRule.onNodeWithTag("clock_studio_back_button").performClick()
 
         // Discard dialog must be displayed, back callback should NOT have been invoked yet
         assertFalse(backCalled)
@@ -160,7 +167,7 @@ class OxamUiAndNavigationTest {
         assertFalse(backCalled)
 
         // Tap back arrow again and choose Discard & Exit
-        composeRule.onNodeWithContentDescription("Back to Oxam").performClick()
+        composeRule.onNodeWithTag("clock_studio_back_button").performClick()
         composeRule.onNodeWithTag("discard_dialog_confirm_button").performClick()
         assertTrue(backCalled)
     }

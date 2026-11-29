@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.clock.ClockStyleId
+import com.example.diagnostics.CrashDiagnosticsManager
 import com.example.model.ActivityLoadState
 import com.example.model.AppDiscoveryState
 import com.example.model.AppProtectionStatus
@@ -12,14 +13,18 @@ import com.example.model.OxamUiState
 import com.example.model.ProtectedApp
 import com.example.model.computeActivityMetrics
 import com.example.model.validateCustomDuration
+import com.example.permission.OnboardingStep
 import com.example.permission.PermissionId
+import com.example.permission.PermissionSnapshot
 import com.example.permission.SmartPermissionManager
 import com.example.platform.app_discovery.InstalledAppDiscoveryManager
 import com.example.security.OxamSecureStore
 import com.example.service.OxamDevicePolicyHelper
 import com.example.service.OxamPermissionChecker
 import com.example.service.OxamShieldRepository
+import com.example.service.SettingsLaunchResult
 import com.example.session.ActivationResult
+import com.example.session.ProtectionReadinessChecker
 import com.example.session.ProtectionSessionManager
 import com.example.session.RecoveryManager
 import com.example.session.RecoveryOption
@@ -52,19 +57,26 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
     private fun hydrateInitialState() {
         store.restoreIntoRepository()
         val prefs = store.readSnapshot()
-        val storedApps = store.readProtectedApps().map { app ->
-            val installed = InstalledAppDiscoveryManager.isPackageInstalledAndLaunchable(appContext, app.packageName)
-            app.copy(
-                isInstalledOnDevice = installed,
-                protectionStatus = if (!installed) AppProtectionStatus.UNAVAILABLE else app.protectionStatus
-            )
-        }
-        store.saveProtectedApps(storedApps)
-
+        val storedApps = store.readProtectedApps()
         val history = store.readSessionHistory()
-        val session = ProtectionSessionManager.reconcileFromStore(appContext, store)
+        val session = ProtectionSessionManager.reconcileFromStore(
+            context = appContext,
+            store = store,
+            syncForegroundService = false
+        )
         val remaining = ProtectionSessionManager.computeRemainingSeconds(session)
         val permissions = SmartPermissionManager.inspect(appContext, store)
+        val serviceState = OxamShieldRepository.serviceState.value
+        val readiness = ProtectionReadinessChecker.evaluate(
+            context = appContext,
+            permissionSnapshot = permissions,
+            serviceState = serviceState,
+            protectedApps = storedApps
+        )
+
+        val restoredStep = resolveEffectiveStep(prefs.onboardingStep, permissions)
+        val events = CrashDiagnosticsManager.readEvents(appContext)
+        val compat = CrashDiagnosticsManager.buildCompatibilitySummary(appContext)
 
         _uiState.update {
             it.copy(
@@ -72,11 +84,12 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
                 isSignedIn = prefs.isSignedIn,
                 isGuestMode = prefs.isGuestMode,
                 isPermissionOnboardingCompleted = prefs.permissionOnboardingCompleted,
+                onboardingStep = restoredStep,
                 hapticsEnabled = prefs.hapticFeedbackEnabled,
                 hasRevokedPermissions = permissions.hasRevokedPermissions,
                 revokedPermissionTitles = permissions.revokedRequiredPermissions.map { perm -> perm.id.title },
                 permissionSnapshot = permissions,
-                serviceState = OxamShieldRepository.serviceState.value,
+                serviceState = serviceState,
                 activeSession = session,
                 protectionRemainingSeconds = remaining,
                 protectionTotalSeconds = (session.durationMinutes * 60L).coerceAtLeast(60L),
@@ -94,8 +107,71 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
                 sessionHistory = history,
                 activityMetrics = computeActivityMetrics(history, storedApps.count { app -> app.selectedStatus }),
                 activityLoadState = ActivityLoadState.READY,
-                selectedClockStyle = store.readSelectedClockStyle()
+                selectedClockStyle = store.readSelectedClockStyle(),
+                readinessReport = readiness,
+                diagnosticEvents = events,
+                compatibilitySummary = compat
             )
+        }
+
+        // Verify installed status asynchronously on IO thread to keep cold start fast & crash-free
+        if (storedApps.isNotEmpty()) {
+            viewModelScope.launch {
+                val verifiedApps = withContext(Dispatchers.IO) {
+                    storedApps.map { app ->
+                        val installed = InstalledAppDiscoveryManager.isPackageInstalledAndLaunchable(
+                            appContext,
+                            app.packageName
+                        )
+                        app.copy(
+                            isInstalledOnDevice = installed,
+                            protectionStatus = if (!installed) AppProtectionStatus.UNAVAILABLE else app.protectionStatus
+                        )
+                    }
+                }
+                if (verifiedApps != storedApps) {
+                    withContext(Dispatchers.IO) { store.saveProtectedApps(verifiedApps) }
+                    val updatedReadiness = ProtectionReadinessChecker.evaluate(
+                        context = appContext,
+                        permissionSnapshot = _uiState.value.permissionSnapshot,
+                        serviceState = OxamShieldRepository.serviceState.value,
+                        protectedApps = verifiedApps
+                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            protectedApps = verifiedApps,
+                            activityMetrics = computeActivityMetrics(
+                                state.sessionHistory,
+                                verifiedApps.count { app -> app.selectedStatus }
+                            ),
+                            readinessReport = updatedReadiness
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveEffectiveStep(
+        storedStep: OnboardingStep,
+        permissions: PermissionSnapshot
+    ): OnboardingStep {
+        val accGranted = permissions.statusOf(PermissionId.ACCESSIBILITY).isGranted
+        val usageGranted = permissions.statusOf(PermissionId.USAGE_ACCESS).isGranted
+
+        return when {
+            storedStep == OnboardingStep.WELCOME && !accGranted -> OnboardingStep.WELCOME
+            !accGranted -> {
+                if (storedStep == OnboardingStep.ACCESSIBILITY_RESTRICTED && permissions.isRestrictedConfirmed) {
+                    OnboardingStep.ACCESSIBILITY_RESTRICTED
+                } else {
+                    OnboardingStep.ACCESSIBILITY
+                }
+            }
+            !usageGranted -> OnboardingStep.USAGE_ACCESS
+            storedStep == OnboardingStep.OPTIONAL_SETUP -> OnboardingStep.OPTIONAL_SETUP
+            storedStep == OnboardingStep.COMPLETE -> OnboardingStep.COMPLETE
+            else -> permissions.recommendedNextStep
         }
     }
 
@@ -103,7 +179,16 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             OxamShieldRepository.serviceState.collect { serviceState ->
                 _uiState.update { state ->
-                    state.copy(serviceState = serviceState)
+                    val updatedReadiness = ProtectionReadinessChecker.evaluate(
+                        context = appContext,
+                        permissionSnapshot = state.permissionSnapshot,
+                        serviceState = serviceState,
+                        protectedApps = state.protectedApps
+                    )
+                    state.copy(
+                        serviceState = serviceState,
+                        readinessReport = updatedReadiness
+                    )
                 }
             }
         }
@@ -116,11 +201,21 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
                 val currentState = _uiState.value
                 val session = currentState.activeSession
                 if (session.isActiveOrOngoing) {
-                    val reconciled = ProtectionSessionManager.reconcileFromStore(appContext, store)
+                    val reconciled = withContext(Dispatchers.IO) {
+                        ProtectionSessionManager.reconcileFromStore(
+                            context = appContext,
+                            store = store,
+                            syncForegroundService = false
+                        )
+                    }
                     val remaining = ProtectionSessionManager.computeRemainingSeconds(reconciled)
-                    val refreshedApps = store.readProtectedApps()
+                    val refreshedApps = if (reconciled.sessionStatus != session.sessionStatus) {
+                        withContext(Dispatchers.IO) { store.readProtectedApps() }
+                    } else {
+                        currentState.protectedApps
+                    }
                     val history = if (reconciled.sessionStatus == SessionLifecycleState.COMPLETED) {
-                        store.readSessionHistory()
+                        withContext(Dispatchers.IO) { store.readSessionHistory() }
                     } else {
                         currentState.sessionHistory
                     }
@@ -134,6 +229,16 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
                     } ?: 0L
 
                     _uiState.update { state ->
+                        val readiness = if (reconciled.sessionStatus != session.sessionStatus) {
+                            ProtectionReadinessChecker.evaluate(
+                                context = appContext,
+                                permissionSnapshot = state.permissionSnapshot,
+                                serviceState = OxamShieldRepository.serviceState.value,
+                                protectedApps = refreshedApps
+                            )
+                        } else {
+                            state.readinessReport
+                        }
                         state.copy(
                             activeSession = reconciled,
                             protectionRemainingSeconds = remaining,
@@ -141,7 +246,8 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
                             protectedApps = refreshedApps,
                             sessionHistory = history,
                             activityMetrics = computeActivityMetrics(history, refreshedApps.count { it.selectedStatus }),
-                            completedSessionBanner = completedBanner
+                            completedSessionBanner = completedBanner,
+                            readinessReport = readiness
                         )
                     }
                 }
@@ -150,6 +256,7 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshPermissions() {
+        _uiState.update { it.copy(isVerifyingPermissions = true) }
         val snapshot = SmartPermissionManager.inspect(appContext, store)
         val refreshedApps = store.readProtectedApps().map { app ->
             val installed = InstalledAppDiscoveryManager.isPackageInstalledAndLaunchable(appContext, app.packageName)
@@ -159,25 +266,106 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         store.saveProtectedApps(refreshedApps)
-        val session = ProtectionSessionManager.reconcileFromStore(appContext, store)
+        val session = ProtectionSessionManager.reconcileFromStore(
+            context = appContext,
+            store = store,
+            syncForegroundService = false
+        )
         val remaining = ProtectionSessionManager.computeRemainingSeconds(session)
+        val serviceState = OxamShieldRepository.serviceState.value
+        val readiness = ProtectionReadinessChecker.evaluate(
+            context = appContext,
+            permissionSnapshot = snapshot,
+            serviceState = serviceState,
+            protectedApps = refreshedApps
+        )
+
+        val currentStep = _uiState.value.onboardingStep
+        val nextStep = advanceStepAfterVerification(currentStep, snapshot)
+        store.saveOnboardingStep(nextStep)
 
         _uiState.update { state ->
             state.copy(
                 permissionSnapshot = snapshot,
                 hasRevokedPermissions = snapshot.hasRevokedPermissions,
                 revokedPermissionTitles = snapshot.revokedRequiredPermissions.map { it.id.title },
-                serviceState = OxamShieldRepository.serviceState.value,
+                serviceState = serviceState,
                 protectedApps = refreshedApps,
                 activeSession = session,
-                protectionRemainingSeconds = remaining
+                protectionRemainingSeconds = remaining,
+                onboardingStep = nextStep,
+                readinessReport = readiness,
+                isVerifyingPermissions = false,
+                diagnosticEvents = CrashDiagnosticsManager.readEvents(appContext)
             )
         }
     }
 
+    private fun advanceStepAfterVerification(
+        current: OnboardingStep,
+        snapshot: PermissionSnapshot
+    ): OnboardingStep {
+        val accGranted = snapshot.statusOf(PermissionId.ACCESSIBILITY).isGranted
+        val usageGranted = snapshot.statusOf(PermissionId.USAGE_ACCESS).isGranted
+
+        return when (current) {
+            OnboardingStep.WELCOME -> current
+            OnboardingStep.CHECK_PERMISSIONS -> snapshot.recommendedNextStep
+            OnboardingStep.ACCESSIBILITY, OnboardingStep.ACCESSIBILITY_RESTRICTED -> {
+                when {
+                    !accGranted -> current
+                    !usageGranted -> OnboardingStep.USAGE_ACCESS
+                    else -> OnboardingStep.OPTIONAL_SETUP
+                }
+            }
+            OnboardingStep.USAGE_ACCESS -> {
+                if (usageGranted) OnboardingStep.OPTIONAL_SETUP else current
+            }
+            OnboardingStep.OPTIONAL_SETUP -> OnboardingStep.OPTIONAL_SETUP
+            OnboardingStep.VERIFY_ENGINE -> {
+                if (!accGranted) OnboardingStep.ACCESSIBILITY else OnboardingStep.VERIFY_ENGINE
+            }
+            OnboardingStep.COMPLETE -> {
+                if (!accGranted) OnboardingStep.ACCESSIBILITY else OnboardingStep.COMPLETE
+            }
+        }
+    }
+
+    fun setOnboardingStep(step: OnboardingStep) {
+        store.saveOnboardingStep(step)
+        _uiState.update { it.copy(onboardingStep = step) }
+    }
+
+    fun confirmRestrictedSettingsBlocked() {
+        store.setRestrictedSettingsConfirmed(true)
+        store.saveOnboardingStep(OnboardingStep.ACCESSIBILITY_RESTRICTED)
+        refreshPermissions()
+    }
+
+    fun dismissRestrictedSettingsConfirmation() {
+        store.setRestrictedSettingsConfirmed(false)
+        store.saveOnboardingStep(OnboardingStep.ACCESSIBILITY)
+        refreshPermissions()
+    }
+
+    fun skipOptionalOnboardingSetup() {
+        setOnboardingStep(OnboardingStep.VERIFY_ENGINE)
+    }
+
     fun completePermissionOnboarding() {
         store.savePermissionOnboardingCompleted(true)
-        _uiState.update { it.copy(isPermissionOnboardingCompleted = true) }
+        store.saveOnboardingStep(OnboardingStep.COMPLETE)
+        _uiState.update {
+            it.copy(
+                isPermissionOnboardingCompleted = true,
+                onboardingStep = OnboardingStep.COMPLETE
+            )
+        }
+    }
+
+    fun dismissSettingsNavigationNotice() {
+        store.saveLastPermissionError(null)
+        _uiState.update { it.copy(settingsNavigationNotice = null) }
     }
 
     fun updateHapticFeedbackEnabled(enabled: Boolean) {
@@ -329,20 +517,29 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
         when (result) {
             is ActivationResult.Activated -> {
                 val updatedApps = store.readProtectedApps()
+                val svcState = OxamShieldRepository.serviceState.value
                 _uiState.update {
                     it.copy(
                         activeSession = result.session,
                         protectionRemainingSeconds = ProtectionSessionManager.computeRemainingSeconds(result.session),
                         protectionTotalSeconds = result.session.durationMinutes * 60L,
                         protectedApps = updatedApps,
-                        serviceState = OxamShieldRepository.serviceState.value,
+                        serviceState = svcState,
                         completedSessionBanner = null,
-                        statusMessage = "Protection active for ${result.session.durationMinutes} min."
+                        statusMessage = "Protection active for ${result.session.durationMinutes} min.",
+                        readinessReport = ProtectionReadinessChecker.evaluate(
+                            appContext,
+                            it.permissionSnapshot,
+                            svcState,
+                            updatedApps
+                        )
                     )
                 }
             }
             is ActivationResult.Failed -> {
                 val restoredSession = store.readProtectionSession()
+                val refreshedSnapshot = SmartPermissionManager.inspect(appContext, store)
+                val svcState = OxamShieldRepository.serviceState.value
                 _uiState.update {
                     it.copy(
                         activeSession = restoredSession,
@@ -350,8 +547,14 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
                         activationRemediation = result.remediation,
                         activationNeedsAccessibility = result.requiresAccessibility,
                         activationNeedsRestrictedSettings = result.requiresRestrictedSettings,
-                        permissionSnapshot = SmartPermissionManager.inspect(appContext, store),
-                        serviceState = OxamShieldRepository.serviceState.value
+                        permissionSnapshot = refreshedSnapshot,
+                        serviceState = svcState,
+                        readinessReport = ProtectionReadinessChecker.evaluate(
+                            appContext,
+                            refreshedSnapshot,
+                            svcState,
+                            it.protectedApps
+                        )
                     )
                 }
             }
@@ -377,6 +580,7 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
         val cancelled = ProtectionSessionManager.cancelSession(appContext, store)
         val refreshedApps = store.readProtectedApps()
         val history = store.readSessionHistory()
+        val svcState = OxamShieldRepository.serviceState.value
         _uiState.update {
             it.copy(
                 activeSession = cancelled,
@@ -384,8 +588,14 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
                 protectedApps = refreshedApps,
                 sessionHistory = history,
                 activityMetrics = computeActivityMetrics(history, refreshedApps.count { app -> app.selectedStatus }),
-                serviceState = OxamShieldRepository.serviceState.value,
-                statusMessage = "Protection session ended."
+                serviceState = svcState,
+                statusMessage = "Protection session ended.",
+                readinessReport = ProtectionReadinessChecker.evaluate(
+                    appContext,
+                    it.permissionSnapshot,
+                    svcState,
+                    refreshedApps
+                )
             )
         }
     }
@@ -501,6 +711,7 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
         val combined = state.protectedApps + newApps
         val finalApps = synchronizeAndVerifyAppsIfActive(combined)
         store.saveProtectedApps(finalApps)
+        val svcState = OxamShieldRepository.serviceState.value
 
         _uiState.update { s ->
             val addedSet = finalApps.map { it.packageName }.toSet()
@@ -511,7 +722,13 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
                     if (cand.packageName in addedSet) cand.copy(alreadyAdded = true) else cand
                 },
                 activityMetrics = computeActivityMetrics(s.sessionHistory, finalApps.count { it.selectedStatus }),
-                serviceState = OxamShieldRepository.serviceState.value,
+                serviceState = svcState,
+                readinessReport = ProtectionReadinessChecker.evaluate(
+                    appContext,
+                    s.permissionSnapshot,
+                    svcState,
+                    finalApps
+                ),
                 statusMessage = "Added ${newApps.size} application${if (newApps.size == 1) "" else "s"} to My Apps."
             )
         }
@@ -535,11 +752,18 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
         }
         val synced = synchronizeAndVerifyAppsIfActive(updated)
         store.saveProtectedApps(synced)
+        val svcState = OxamShieldRepository.serviceState.value
         _uiState.update {
             it.copy(
                 protectedApps = synced,
                 activityMetrics = computeActivityMetrics(it.sessionHistory, synced.count { app -> app.selectedStatus }),
-                serviceState = OxamShieldRepository.serviceState.value
+                serviceState = svcState,
+                readinessReport = ProtectionReadinessChecker.evaluate(
+                    appContext,
+                    it.permissionSnapshot,
+                    svcState,
+                    synced
+                )
             )
         }
     }
@@ -560,10 +784,17 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
             strictModeEnabled = false,
             targetEndTimeMillis = null
         )
+        val svcState = OxamShieldRepository.serviceState.value
         _uiState.update {
             it.copy(
                 protectedApps = updated,
                 activityMetrics = computeActivityMetrics(it.sessionHistory, updated.count { app -> app.selectedStatus }),
+                readinessReport = ProtectionReadinessChecker.evaluate(
+                    appContext,
+                    it.permissionSnapshot,
+                    svcState,
+                    updated
+                ),
                 statusMessage = "Removed app from My Apps."
             )
         }
@@ -676,9 +907,25 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 serviceState = OxamShieldRepository.serviceState.value,
+                diagnosticEvents = CrashDiagnosticsManager.readEvents(appContext),
+                compatibilitySummary = CrashDiagnosticsManager.buildCompatibilitySummary(appContext),
                 statusMessage = summary
             )
         }
+    }
+
+    fun clearDiagnostics() {
+        CrashDiagnosticsManager.clearEvents(appContext)
+        _uiState.update {
+            it.copy(
+                diagnosticEvents = emptyList(),
+                statusMessage = "Local diagnostic logs cleared."
+            )
+        }
+    }
+
+    fun exportDiagnosticReportText(): String {
+        return CrashDiagnosticsManager.formatReportText(appContext)
     }
 
     fun clearStatusMessage() {
@@ -751,20 +998,27 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // System Settings Launchers (track REQUESTED before leaving app; never assume GRANTED on return)
+    // Safe System Settings Launchers (track REQUESTED before leaving app; report fallback/errors cleanly)
     fun openAccessibilitySettings() {
+        store.recordAccessibilitySettingsOpened()
         store.markPermissionRequested(PermissionId.ACCESSIBILITY)
-        OxamPermissionChecker.openAccessibilitySettings(appContext)
+        val result = OxamPermissionChecker.openAccessibilitySettingsWithResult(appContext)
+        handleSettingsLaunch(result, "Accessibility Settings", trackPermissionError = true)
     }
 
     fun openRestrictedSettings() {
+        store.setRestrictedSettingsConfirmed(true)
         store.markPermissionRequested(PermissionId.ACCESSIBILITY)
-        OxamPermissionChecker.openAppDetailsForRestrictedSettings(appContext)
+        val result = OxamPermissionChecker.openAppDetailsForRestrictedSettingsWithResult(appContext)
+        handleSettingsLaunch(result, "App Info", trackPermissionError = true)
     }
 
     fun openUsageAccessSettings() {
         store.markPermissionRequested(PermissionId.USAGE_ACCESS)
-        OxamPermissionChecker.openUsageAccessSettings(appContext)
+        handleSettingsLaunch(
+            OxamPermissionChecker.openUsageAccessSettingsWithResult(appContext),
+            "Usage Access Settings"
+        )
     }
 
     fun openOverlaySettings() {
@@ -774,7 +1028,10 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openBatteryOptimizationSettings() {
         store.markPermissionRequested(PermissionId.BATTERY_OPTIMIZATION)
-        OxamPermissionChecker.openBatteryOptimizationSettings(appContext)
+        handleSettingsLaunch(
+            OxamPermissionChecker.openBatteryOptimizationSettingsWithResult(appContext),
+            "Battery Settings"
+        )
     }
 
     fun markNotificationsRequested() {
@@ -783,11 +1040,45 @@ class OxamViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openNotificationSettings() {
         store.markPermissionRequested(PermissionId.NOTIFICATIONS)
-        OxamPermissionChecker.openNotificationSettings(appContext)
+        handleSettingsLaunch(
+            OxamPermissionChecker.openNotificationSettingsWithResult(appContext),
+            "Notification Settings"
+        )
     }
 
     fun openOemBackgroundSettings() {
-        OxamPermissionChecker.openOemBackgroundSettings(appContext)
+        handleSettingsLaunch(
+            OxamPermissionChecker.openOemBackgroundSettingsWithResult(appContext),
+            "Background Power Settings"
+        )
+    }
+
+    private fun handleSettingsLaunch(
+        result: SettingsLaunchResult,
+        targetLabel: String,
+        trackPermissionError: Boolean = false
+    ) {
+        val notice = when {
+            !result.launched -> result.errorReason
+                ?: "Couldn't open $targetLabel directly. Open Android Settings manually and search for Oxam."
+            result.usedFallback -> "Opened ${result.resolvedDescription ?: "Settings"} — follow the steps shown to locate Oxam."
+            else -> null
+        }
+        if (trackPermissionError) {
+            store.saveLastPermissionError(if (!result.launched) notice else null)
+        }
+        val refreshedSnapshot = if (trackPermissionError && !result.launched) {
+            SmartPermissionManager.inspect(appContext, store)
+        } else {
+            _uiState.value.permissionSnapshot
+        }
+        _uiState.update {
+            it.copy(
+                permissionSnapshot = refreshedSnapshot,
+                settingsNavigationNotice = notice,
+                diagnosticEvents = CrashDiagnosticsManager.readEvents(appContext)
+            )
+        }
     }
 
     fun buildDeviceAdminIntent(): Intent {

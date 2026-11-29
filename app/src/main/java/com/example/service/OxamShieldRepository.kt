@@ -56,6 +56,7 @@ data class ShieldTelemetryState(
 object OxamShieldRepository {
 
     private val revisionCounter = AtomicLong(0L)
+    private val appNamesByPackage = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private val _config = MutableStateFlow(ShieldEngineConfig())
     val config: StateFlow<ShieldEngineConfig> = _config.asStateFlow()
@@ -66,12 +67,23 @@ object OxamShieldRepository {
     private val _telemetry = MutableStateFlow(ShieldTelemetryState())
     val telemetry: StateFlow<ShieldTelemetryState> = _telemetry.asStateFlow()
 
+    fun resolveAppName(packageName: String): String {
+        val cached = appNamesByPackage[packageName]
+        if (!cached.isNullOrBlank()) return cached
+        return packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+    }
+
     fun synchronizeAppsAndSession(
         apps: List<ProtectedApp>,
         sessionStatus: SessionLifecycleState,
         strictModeEnabled: Boolean,
         targetEndTimeMillis: Long?
     ): Long {
+        apps.forEach { app ->
+            if (app.packageName.isNotBlank() && app.appName.isNotBlank()) {
+                appNamesByPackage[app.packageName] = app.appName
+            }
+        }
         val selected = apps.filter { it.selectedStatus && it.isInstalledOnDevice }
         val selectedPkgs = selected.map { it.packageName }.toSet()
         val fullPkgs = selected.filter { it.isFullAppBlocked }.map { it.packageName }.toSet()

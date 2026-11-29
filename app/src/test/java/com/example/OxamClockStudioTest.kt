@@ -200,8 +200,11 @@ class OxamClockStudioTest {
         assertEquals(SessionLifecycleState.IDLE, store.readProtectionSession().sessionStatus)
         assertEquals(0, savedCallbackCount)
 
-        // Exit without saving preserves Signature
+        // Exit without saving prompts discard confirmation and preserves Signature
         composeRule.onNodeWithTag("clock_studio_back_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("clock_studio_discard_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("discard_dialog_confirm_button").performClick()
         composeRule.waitForIdle()
         assertTrue(exited)
         assertEquals(ClockStyleId.SIGNATURE, store.readSelectedClockStyle())
